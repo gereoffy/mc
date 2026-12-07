@@ -96,6 +96,7 @@ enum
     VIEWER_BOLD_UNDERLINED_COLOR,
     VIEWER_SELECTED_COLOR,
     VIEWER_FRAME_COLOR,
+    VIEWER_WRAP_MARK_COLOR,
 
     /*
      * editor colors - only 4 for normal, search->found, select, and whitespace

@@ -35,6 +35,7 @@ extern int mcview_max_dirt_limit;
 
 extern gboolean mcview_mouse_move_pages;
 extern char *mcview_show_eof;
+extern char *mcview_wrap_marker;
 
 /*** declarations of public functions ************************************************************/
 

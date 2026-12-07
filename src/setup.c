@@ -419,6 +419,7 @@ static const struct
     { "editor_stop_format_chars", &edit_options.stop_format_chars, "-+*\\,.;:&>" },
 #endif
     { "mcview_eof", &mcview_show_eof, "" },
+    { "mcview_wrap_marker", &mcview_wrap_marker, "\xe2\x86\xaa " },  // U+21AA and a space
     { NULL, NULL, NULL },
 };
 
