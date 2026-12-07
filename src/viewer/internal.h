@@ -203,9 +203,9 @@ struct WView
     off_t filter_tail;           // complete: the start of the last line if it has no newline
     gboolean filter_stopped;     // the user stopped looking at the data
     gboolean filter_scanning;    // looking at the data now (don't start it again from a redraw)
-    gboolean filter_saved_wrap;  // wrap mode before the filter was set
     guint filter_top;            // the index of the matching line at the top of the screen
-    guint filter_shown;          // the number of the matching lines on the screen
+    guint filter_shown;          // the number of the matching lines on the screen (also in part)
+    gboolean filter_end_shown;   // the last matching line found is shown entirely
 };
 
 typedef struct mcview_nroff_struct

@@ -807,38 +807,184 @@ mcview_wrap_fixup (WView *view)
 
 /* --------------------------------------------------------------------------------------------- */
 /**
- * Show the matching lines of the filter (unwrapped), from the first one at dpy_start or after
- * it. Like without the filter, the screen is filled up to its bottom if there are enough lines.
+ * The matching line of the filter at the top of the screen: the first one at dpy_start or after
+ * it, and the number of its screen rows skipped in wrap mode (dpy_paragraph_skip_lines, if
+ * dpy_start is the start of that line).
  */
+
+static guint
+mcview_filter_top (WView *view, int *skip)
+{
+    guint idx;
+
+    idx = mcview_filter_find (view, view->dpy_start);
+    *skip = 0;
+    if (view->mode_flags.wrap && idx < view->filter_lines->len
+        && mcview_filter_line (view, idx) == view->dpy_start)
+        *skip = view->dpy_paragraph_skip_lines;
+
+    return idx;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/** The number of the screen rows of the matching line @idx: 1 unwrapped. */
+
+static int
+mcview_filter_line_rows (WView *view, guint idx)
+{
+    mcview_state_machine_t state;
+    gboolean paragraph_ended = FALSE;
+    int rows = 0;
+
+    if (!view->mode_flags.wrap)
+        return 1;
+
+    mcview_state_machine_init (&state, mcview_filter_line (view, idx));
+    while (!paragraph_ended && mcview_display_line (view, &state, -1, &paragraph_ended, NULL) != 0)
+        rows++;
+
+    return MAX (rows, 1);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/**
+ * The number of the screen rows from the top of the screen (the matching line @idx without its
+ * first @skip rows) to the end of the matching lines, but at most about @limit.
+ */
+
+static off_t
+mcview_filter_rows_from (WView *view, guint idx, int skip, off_t limit)
+{
+    off_t rows = 0;
+
+    for (; rows < limit && mcview_filter_count (view, idx + 1) > idx; idx++, skip = 0)
+        rows += mcview_filter_line_rows (view, idx) - skip;
+
+    return rows;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/**
+ * Move the filtered view by @lines screen rows (down if positive), at most to the last screen.
+ * Unwrapped, a row is a matching line; wrapped, a long matching line takes more rows.
+ */
+
+static void
+mcview_filter_move (WView *view, off_t lines)
+{
+    const off_t rows = view->data_area.lines;
+    off_t n = MIN (ABS (lines), (off_t) (G_MAXUINT / 4));
+    guint idx;
+    int skip;
+
+    idx = mcview_filter_top (view, &skip);
+
+    if (lines > 0)
+    {
+        off_t total;
+
+        // not beyond the last screen
+        total = mcview_filter_rows_from (view, idx, skip, rows + n);
+        n = total > rows ? MIN (n, total - rows) : 0;
+
+        while (n > 0)
+        {
+            const int left = mcview_filter_line_rows (view, idx) - skip;
+
+            if (n < left)
+            {
+                skip += (int) n;
+                n = 0;
+            }
+            else
+            {
+                n -= left;
+                idx++;
+                skip = 0;
+            }
+        }
+    }
+    else
+        while (n > 0)
+        {
+            if (skip >= n)
+            {
+                skip -= (int) n;
+                n = 0;
+            }
+            else if (idx == 0)
+            {
+                skip = 0;
+                n = 0;
+            }
+            else
+            {
+                n -= skip;
+                idx--;
+                skip = mcview_filter_line_rows (view, idx);
+            }
+        }
+
+    if (mcview_filter_count (view, idx + 1) > idx)
+        view->dpy_start = mcview_filter_line (view, idx);
+    view->dpy_paragraph_skip_lines = skip;
+    view->dpy_wrap_dirty = TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/**
+ * Show the matching lines of the filter, from the first one at dpy_start or after it, wrapped or
+ * not. Like without the filter, the screen is filled up to its bottom if there are enough lines.
+ */
+
 static void
 mcview_display_filtered (WView *view)
 {
     const WRect *r = &view->data_area;
-    const guint rows = (guint) r->lines;
-    guint idx, count;
-    int row = 0;
+    guint idx;
+    int skip, row = 0;
+    off_t total;
+    gboolean paragraph_ended = TRUE;
     mcview_state_machine_t state;
 
-    idx = mcview_filter_find (view, view->dpy_start);
-    count = mcview_filter_count (view, idx + rows);
-    if (idx + rows > count)
-        idx = count > rows ? count - rows : 0;
+    idx = mcview_filter_top (view, &skip);
+    total = mcview_filter_rows_from (view, idx, skip, r->lines);
+    if (total < r->lines && (idx > 0 || skip > 0))
+    {
+        // at the end: show the last screen
+        mcview_filter_move (view, -(r->lines - total));
+        idx = mcview_filter_top (view, &skip);
+    }
 
     mcview_display_clean (view);
     mcview_display_ruler (view);
 
-    if (count != 0)
-        view->dpy_start = mcview_filter_line (view, idx);
     mcview_state_machine_init (&state, view->dpy_start);
 
     view->filter_top = idx;
-    for (; row < r->lines && idx < count; row++, idx++)
+    view->filter_shown = 0;
+    while (row < r->lines && mcview_filter_count (view, idx + 1) > idx)
     {
         mcview_state_machine_init (&state, mcview_filter_line (view, idx));
-        mcview_display_paragraph (view, &state, row);
+        for (; skip > 0; skip--)
+            mcview_display_line (view, &state, -1, NULL, NULL);
+        view->filter_shown++;
+
+        do
+            if (mcview_display_line (view, &state, row, &paragraph_ended, NULL) == 0)
+                paragraph_ended = TRUE;
+            else
+                row++;
+        while (!paragraph_ended && row < r->lines);
+
+        if (!paragraph_ended)
+            break;
+        idx++;
     }
 
-    view->filter_shown = (guint) row;
+    // all the matching lines found are shown entirely (for the follow mode)
+    view->filter_end_shown = paragraph_ended && mcview_filter_count (view, idx + 1) <= idx;
+
     view->dpy_end = state.offset;
     view->dpy_state_bottom = state;
 
@@ -849,33 +995,6 @@ mcview_display_filtered (WView *view)
             widget_gotoyx (view, r->y + row, r->x);
             tty_print_string (mcview_show_eof);
         }
-}
-
-/* --------------------------------------------------------------------------------------------- */
-/** Move the filtered view by @lines lines (down if positive), at most to the last screen. */
-
-static void
-mcview_filter_move (WView *view, off_t lines)
-{
-    const guint rows = (guint) view->data_area.lines;
-    const guint n = (guint) MIN (ABS (lines), (off_t) (G_MAXUINT / 4));
-    guint idx, count, last_top;
-
-    idx = mcview_filter_find (view, view->dpy_start);
-
-    if (lines < 0)
-        idx = idx > n ? idx - n : 0;
-    else
-        idx += n;
-
-    count = mcview_filter_count (view, idx + rows);
-    last_top = count > rows ? count - rows : 0;
-    idx = MIN (idx, last_top);
-
-    if (count != 0)
-        view->dpy_start = mcview_filter_line (view, idx);
-    view->dpy_paragraph_skip_lines = 0;
-    view->dpy_wrap_dirty = TRUE;
 }
 
 /* --------------------------------------------------------------------------------------------- */
