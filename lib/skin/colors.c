@@ -122,6 +122,7 @@ static const color_keyword_t color_keywords[] = {
     { VIEWER_BOLD_UNDERLINED_COLOR, "viewer", "viewboldunderline" },
     { VIEWER_SELECTED_COLOR, "viewer", "viewselected" },
     { VIEWER_FRAME_COLOR, "viewer", "viewframe" },
+    { VIEWER_WRAP_MARK_COLOR, "viewer", "viewwrapmark" },
 
     { EDITOR_NORMAL_COLOR, "editor", "_default_" },
     { EDITOR_BOLD_COLOR, "editor", "editbold" },

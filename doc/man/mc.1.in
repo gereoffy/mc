@@ -3725,6 +3725,14 @@ updates too jumpy.
 It seems that setting max_dirt_limit to 10 causes the best behavior,
 and that is the default value.
 .TP
+.I mcview_wrap_marker
+The internal file viewer starts the continuation rows of a wrapped line
+with this string, so that the start of a new line can be told from the
+rest of a long one. The default is an arrow and a space; on a terminal
+not using UTF\-8, a non\-ASCII string is shown as "> ". An empty value
+turns it off. Its color is "viewwrapmark" in the [viewer] section of
+the skin.
+.TP
 .I mouse_move_pages_viewer
 Controls if scrolling with the mouse is done by pages or line by line
 on the internal file viewer.

@@ -68,6 +68,9 @@ gboolean mcview_mouse_move_pages = TRUE;
 /* end of file will be showen from mcview_show_eof */
 char *mcview_show_eof = NULL;
 
+// the start of the continuation rows of a wrapped line, empty: none
+char *mcview_wrap_marker = NULL;
+
 /*** file scope macro definitions ****************************************************************/
 
 /*** file scope type declarations ****************************************************************/

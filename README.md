@@ -90,6 +90,9 @@ For every push to `master` the following are published:
 
 * **Filter (F6)**: show only the lines containing a string; long lines are
   wrapped (F2) as without the filter; Shift-F6 turns it off.
+* **Wrapped lines are marked**: the continuation rows of a long line start with
+  a dim `↪`, so a new line can be told from the rest of the previous one
+  (`mcview_wrap_marker` in the ini file; empty turns it off).
 * **Follow mode (like `tail -f`)**: at the end of a growing file the view
   follows the new data.
 * Fast search for plain strings, also backwards and in data from a pipe, with

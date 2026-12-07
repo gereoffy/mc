@@ -149,7 +149,8 @@
 #include "lib/global.h"
 #include "lib/tty/tty.h"
 #include "lib/skin.h"
-#include "lib/util.h"  // is_printable()
+#include "lib/strutil.h"  // str_term_width1()
+#include "lib/util.h"      // is_printable()
 #include "lib/charsets.h"
 
 #include "src/setup.h"  // option_tab_spacing
@@ -524,6 +525,39 @@ mcview_next_combining_char_sequence (WView *view, mcview_state_machine_t *state,
 
 /* --------------------------------------------------------------------------------------------- */
 /**
+ * The wrap marker (mcview_wrap_marker) to show: "> " instead of a non-ASCII one on a terminal not
+ * using UTF-8.
+ *
+ * @param width store its width in columns here, 0 if there is none
+ */
+
+static const char *
+mcview_wrap_marker_text (int *width)
+{
+    const char *marker = mcview_wrap_marker;
+
+    if (marker == NULL || marker[0] == '\0')
+    {
+        *width = 0;
+        return "";
+    }
+
+    if (!mc_global.utf8_display)
+    {
+        const char *p;
+
+        for (p = marker; *p != '\0' && (unsigned char) *p < 0x80; p++)
+            ;
+        if (*p != '\0')
+            marker = "> ";
+    }
+
+    *width = str_term_width1 (marker);
+    return marker;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/**
  * Parse, format and possibly display one visual line of text.
  *
  * Formatting starts at the given "state" (which encodes the file offset and parser and formatter's
@@ -560,6 +594,26 @@ mcview_display_line (WView *view, mcview_state_machine_t *state, int row, gboole
 
     if (paragraph_ended != NULL)
         *paragraph_ended = TRUE;
+
+    /* A continuation row of a wrapped line starts with the wrap marker: the text is shifted right
+     * by its width, also when not displayed, so that the line is wrapped the same way. */
+    if (view->mode_flags.wrap && state->unwrapped_column > 0)
+    {
+        const char *marker;
+        int width;
+
+        marker = mcview_wrap_marker_text (&width);
+        if (width > 0 && width <= r->cols / 4)
+        {
+            dpy_text_column = -width;
+            if (row >= 0 && row < r->lines)
+            {
+                tty_setcolor (VIEWER_WRAP_MARK_COLOR);
+                widget_gotoyx (view, r->y + row, r->x);
+                tty_print_string (marker);
+            }
+        }
+    }
 
     if (!view->mode_flags.wrap && (row < 0 || row >= r->lines) && linewidth == NULL)
     {
