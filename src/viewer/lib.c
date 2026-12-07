@@ -99,10 +99,6 @@ mcview_toggle_magic_mode (WView *view)
 void
 mcview_toggle_wrap_mode (WView *view)
 {
-    // the filtered lines are shown unwrapped
-    if (view->filter != NULL)
-        return;
-
     view->mode_flags.wrap = !view->mode_flags.wrap;
     view->dpy_wrap_dirty = TRUE;
     view->dpy_bbar_dirty = TRUE;

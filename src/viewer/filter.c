@@ -310,10 +310,6 @@ mcview_filter_set (WView *view, const char *text, const char *needle, gboolean c
     view->filter_complete = FALSE;
     view->filter_stopped = FALSE;
 
-    // the filtered lines are shown unwrapped
-    view->filter_saved_wrap = view->mode_flags.wrap;
-    view->mode_flags.wrap = FALSE;
-
     view->dpy_paragraph_skip_lines = 0;
     view->dpy_wrap_dirty = TRUE;
     view->dpy_bbar_dirty = TRUE;
@@ -413,7 +409,6 @@ mcview_filter_clear (WView *view)
     g_array_free (view->filter_lines, TRUE);
     view->filter_lines = NULL;
 
-    view->mode_flags.wrap = view->filter_saved_wrap;
     view->dpy_paragraph_skip_lines = 0;
     view->dpy_wrap_dirty = TRUE;
     view->dpy_bbar_dirty = TRUE;

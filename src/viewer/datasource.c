@@ -102,8 +102,7 @@ mcview_follow_file (WView *view)
     if (view->mode_flags.hex)
         at_end = view->hex_cursor >= old_size - 1;
     else if (mcview_filter_on (view))
-        at_end = view->filter_complete
-            && view->filter_top + view->filter_shown >= view->filter_lines->len;
+        at_end = view->filter_complete && view->filter_end_shown;
     else
         at_end = view->dpy_end >= old_size;
 

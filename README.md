@@ -88,7 +88,8 @@ For every push to `master` the following are published:
 
 ### Viewer (mcview)
 
-* **Filter (F6)**: show only the lines containing a string; Shift-F6 turns it off.
+* **Filter (F6)**: show only the lines containing a string; long lines are
+  wrapped (F2) as without the filter; Shift-F6 turns it off.
 * **Follow mode (like `tail -f`)**: at the end of a growing file the view
   follows the new data.
 * Fast search for plain strings, also backwards and in data from a pipe, with

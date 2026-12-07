@@ -2993,8 +2993,8 @@ the lines not containing the string are shown, like grep \-v. The lines are look
 are shown, so the first ones are shown at once even in a big file. The
 status line shows the filter and the number of the lines found ("+" if
 the end of the file has not been reached yet). The search finds the
-matches in these lines only, and the wrap mode is off. An empty string
-or Shift\-F6 (F16) shows all lines again.
+matches in these lines only. Long lines are wrapped or not as without the
+filter (F2). An empty string or Shift\-F6 (F16) shows all lines again.
 .TP
 .B F7, /, ?
 Start search. These keys call the dialog window that allows you to set up
