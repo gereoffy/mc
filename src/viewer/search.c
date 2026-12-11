@@ -39,6 +39,7 @@
 #include <string.h>  // memchr(), memcmp()
 
 #include "lib/global.h"
+#include "lib/tty/tty.h"  // COLS
 #include "lib/strutil.h"
 #include "lib/util.h"      // size_trunc_len(), mc_time_elapsed()
 #include "lib/charsets.h"  // cp_source
@@ -67,7 +68,6 @@ typedef struct
 {
     simple_status_msg_t status_msg;  // base class
 
-    gboolean first;
     WView *view;
     off_t offset;
     gint64 label_timestamp;  // when the searched amount was shown last
@@ -93,15 +93,14 @@ mcview_search_status_update_cb (status_msg_t *sm)
 {
     simple_status_msg_t *ssm = SIMPLE_STATUS_MSG (sm);
     mcview_search_status_msg_t *vsm = (mcview_search_status_msg_t *) sm;
-    Widget *wd = WIDGET (sm->dlg);
+    const char *text = mcview_status_text (vsm->view->last_search_string);
     int percent = -1;
 
     if (verbose)
         percent = mcview_calc_percent (vsm->view, vsm->offset);
 
     if (percent >= 0)
-        label_set_textv (ssm->label, _ ("Searching %s: %3d%%"), vsm->view->last_search_string,
-                         percent);
+        label_set_textv (ssm->label, _ ("Searching %s: %3d%%"), text, percent);
     else if (verbose)
     {
         /* The size is unknown (data from a pipe): show how much has been searched, at most five
@@ -111,26 +110,13 @@ mcview_search_status_update_cb (status_msg_t *sm)
             char buffer[BUF_TINY];
 
             size_trunc_len (buffer, 5, vsm->offset, 0, panels_options.kilobyte_si);
-            label_set_textv (ssm->label, _ ("Searching %s: %s"), vsm->view->last_search_string,
-                             buffer);
+            label_set_textv (ssm->label, _ ("Searching %s: %s"), text, buffer);
         }
     }
     else
-        label_set_textv (ssm->label, _ ("Searching %s"), vsm->view->last_search_string);
+        label_set_textv (ssm->label, _ ("Searching %s"), text);
 
-    if (vsm->first)
-    {
-        Widget *lw = WIDGET (ssm->label);
-        WRect r;
-
-        r = wd->rect;
-        r.cols = MAX (r.cols, lw->rect.cols + 6);
-        widget_set_size_rect (wd, &r);
-        r = lw->rect;
-        r.x = wd->rect.x + (wd->rect.cols - r.cols) / 2;
-        widget_set_size_rect (lw, &r);
-        vsm->first = FALSE;
-    }
+    mcview_status_center_label (sm);
 
     return status_msg_common_update (sm);
 }
@@ -765,7 +751,6 @@ mcview_do_search (WView *view, off_t want_search_start)
 
     view->update_activate = search_start;
 
-    vsm.first = TRUE;
     vsm.label_timestamp = 0;
     vsm.view = view;
     vsm.offset = search_start;
@@ -824,7 +809,6 @@ mcview_do_search (WView *view, off_t want_search_start)
             // continue search from beginning
             view->update_activate = 0;
 
-            vsm.first = TRUE;
             vsm.label_timestamp = 0;
             vsm.view = view;
             vsm.offset = 0;
@@ -859,6 +843,46 @@ mcview_do_search (WView *view, off_t want_search_start)
 
 /* --------------------------------------------------------------------------------------------- */
 /*** public functions ****************************************************************************/
+/* --------------------------------------------------------------------------------------------- */
+/**
+ * The search or filter string @text for the label of a status dialog, shortened if needed so that
+ * the label fits on the screen. The result is valid until the next call.
+ */
+
+const char *
+mcview_status_text (const char *text)
+{
+    // the dialog frame, the margins and the rest of the label ("Searching : 100%")
+    return str_trunc (text, MAX (COLS - 12 - 20, 10));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/**
+ * Make the status dialog @sm wide enough for its label, and put the label in the middle: it is
+ * created empty, so it would start in the middle.
+ */
+
+void
+mcview_status_center_label (status_msg_t *sm)
+{
+    Widget *wd = WIDGET (sm->dlg);
+    Widget *lw = WIDGET (SIMPLE_STATUS_MSG (sm)->label);
+    WRect r;
+
+    if (lw->rect.cols + 6 > wd->rect.cols)
+    {
+        r = wd->rect;
+        r.cols = MIN (lw->rect.cols + 6, COLS);
+        widget_set_size_rect (wd, &r);
+    }
+
+    r = lw->rect;
+    r.x = wd->rect.x + (wd->rect.cols - r.cols) / 2;
+    widget_set_size_rect (lw, &r);
+    // clear what a longer text left there
+    widget_draw (wd);
+}
+
 /* --------------------------------------------------------------------------------------------- */
 
 gboolean

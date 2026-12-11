@@ -353,6 +353,8 @@ int mcview_nroff_seq_next (mcview_nroff_t *nroff);
 int mcview_nroff_seq_prev (mcview_nroff_t *nroff);
 
 /* search.c: */
+const char *mcview_status_text (const char *text);
+void mcview_status_center_label (status_msg_t *sm);
 gboolean mcview_search_init (WView *view);
 void mcview_search_deinit (WView *view);
 mc_search_cbret_t mcview_search_cmd_callback (const void *user_data, off_t char_offset,
