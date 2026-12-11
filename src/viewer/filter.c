@@ -85,20 +85,23 @@ mcview_filter_status_update_cb (status_msg_t *sm)
     simple_status_msg_t *ssm = SIMPLE_STATUS_MSG (sm);
     mcview_filter_status_msg_t *fsm = (mcview_filter_status_msg_t *) sm;
     WView *view = fsm->view;
+    const char *text = mcview_status_text (view->filter_text);
     int percent;
 
     percent = mcview_calc_percent (view, view->filter_scanned);
 
     if (percent >= 0)
-        label_set_textv (ssm->label, _ ("Filtering %s: %3d%%"), view->filter_text, percent);
+        label_set_textv (ssm->label, _ ("Filtering %s: %3d%%"), text, percent);
     else if (mc_time_elapsed (&fsm->label_timestamp, G_USEC_PER_SEC / 5))
     {
         // the size is unknown (data from a pipe): show how much has been read
         char buffer[BUF_TINY];
 
         size_trunc_len (buffer, 5, view->filter_scanned, 0, panels_options.kilobyte_si);
-        label_set_textv (ssm->label, _ ("Filtering %s: %s"), view->filter_text, buffer);
+        label_set_textv (ssm->label, _ ("Filtering %s: %s"), text, buffer);
     }
+
+    mcview_status_center_label (sm);
 
     return status_msg_common_update (sm);
 }
