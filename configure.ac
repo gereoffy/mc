@@ -716,6 +716,7 @@ tests/src/vfs/ftpfs/Makefile
 tests/src/vfs/local/Makefile
 tests/src/vfs/shell/Makefile
 tests/src/vfs/shell/helpers/Makefile
+tests/src/vfs/tar/Makefile
 ])
 
 AC_OUTPUT

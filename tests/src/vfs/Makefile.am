@@ -16,3 +16,7 @@ endif
 if ENABLE_VFS_SHELL
 SUBDIRS += shell
 endif
+
+if ENABLE_VFS_TAR
+SUBDIRS += tar
+endif

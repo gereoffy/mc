@@ -35,6 +35,7 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include <signal.h>
+#include <unistd.h>
 #ifdef HAVE_SYS_IOCTL_H
 #include <sys/ioctl.h>
 #endif
@@ -243,12 +244,23 @@ tty_init (gboolean mouse_enable, gboolean is_xterm)
     ESCDELAY = 200;
 #endif
 
-    tcgetattr (STDIN_FILENO, &mode);
-    // use Ctrl-g to generate SIGINT
-    mode.c_cc[VINTR] = CTRL ('g');  // ^g
-    // disable SIGQUIT to allow use Ctrl-\ key
-    mode.c_cc[VQUIT] = NULL_VALUE;
-    tcsetattr (STDIN_FILENO, TCSANOW, &mode);
+    /*
+     * stdin is a terminal at this point (see tty_stdin_to_terminal()), so tcgetattr() fails only
+     * if this terminal goes away in the meantime (hangup).
+     *
+     * Unlike with S-Lang, mc does not keep a copy of the shell modes here: curses has saved them
+     * in initscr() and restores them itself. The modes read here only serve to change the
+     * interrupt and quit characters, so there is no reason to give up. Just don't write an
+     * uninitialized structure to the terminal.
+     */
+    if (tcgetattr (STDIN_FILENO, &mode) == 0)
+    {
+        // use Ctrl-g to generate SIGINT
+        mode.c_cc[VINTR] = CTRL ('g');  // ^g
+        // disable SIGQUIT to allow use Ctrl-\ key
+        mode.c_cc[VQUIT] = NULL_VALUE;
+        tcsetattr (STDIN_FILENO, TCSANOW, &mode);
+    }
 
     // curses remembers the "in-program" modes after this call
     def_prog_mode ();
@@ -319,8 +331,8 @@ tty_change_screen_size (void)
     tty_reset_screen ();
 #endif
 
-    // Ioctl on the STDIN_FILENO
-    ioctl (fileno (stdout), TIOCGWINSZ, &winsz);
+    // the screen is drawn on stdout, so get the size of that terminal
+    ioctl (STDOUT_FILENO, TIOCGWINSZ, &winsz);
     if (winsz.ws_col != 0 && winsz.ws_row != 0)
     {
 #if defined(NCURSES_VERSION) && defined(HAVE_RESIZETERM)
@@ -487,6 +499,8 @@ tty_draw_hline (int y, int x, mc_tty_char_t ch, int len)
         x = 0;
     }
 
+    len = MAX (len, 0);
+
     move (y, x);
     hline_maybe_acs (ch, len);
     move (y, x1);
@@ -514,6 +528,8 @@ tty_draw_vline (int y, int x, mc_tty_char_t ch, int len)
             return;
         y = 0;
     }
+
+    len = MAX (len, 0);
 
     move (y, x);
     vline_maybe_acs (ch, len);
