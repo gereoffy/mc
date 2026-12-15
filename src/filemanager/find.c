@@ -92,7 +92,7 @@ typedef struct
     gboolean find_recurs;
     gboolean follow_symlinks;
     gboolean skip_hidden;
-    gboolean file_all_charsets;
+    gboolean file_ignore_accents;
 
     // file content options
     gboolean content_case_sens;
@@ -100,6 +100,7 @@ typedef struct
     gboolean content_first_hit;
     gboolean content_whole_words;
     gboolean content_all_charsets;
+    gboolean content_ignore_accents;
 
     // whether use ignore dirs or not
     gboolean ignore_dirs_enable;
@@ -141,8 +142,9 @@ static WCheck *content_case_sens_cbox;    // "case sensitive" checkbox
 static WCheck *content_regexp_cbox;       // "find regular expression" checkbox
 static WCheck *content_first_hit_cbox;    // "First hit" checkbox"
 static WCheck *content_whole_words_cbox;  // "whole words" checkbox
-static WCheck *file_all_charsets_cbox;
+static WCheck *file_ignore_accents_cbox;
 static WCheck *content_all_charsets_cbox;
+static WCheck *content_ignore_accents_cbox;
 static WCheck *ignore_dirs_cbox;
 
 static gboolean running = FALSE;      // nice flag
@@ -199,7 +201,7 @@ static const size_t quit_button = 4;  // index of "Quit" button
 static WListbox *find_list;  // Listbox with the file list
 
 static find_file_options_t options = {
-    TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, NULL,
+    TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, NULL,
 };
 
 static char *in_start_dir = INPUT_LAST_TEXT;
@@ -286,8 +288,8 @@ find_load_options (void)
         mc_config_get_bool (mc_global.main_config, "FindFile", "follow_symlinks", FALSE);
     options.skip_hidden =
         mc_config_get_bool (mc_global.main_config, "FindFile", "file_skip_hidden", FALSE);
-    options.file_all_charsets =
-        mc_config_get_bool (mc_global.main_config, "FindFile", "file_all_charsets", FALSE);
+    options.file_ignore_accents =
+        mc_config_get_bool (mc_global.main_config, "FindFile", "file_ignore_accents", FALSE);
     options.content_case_sens =
         mc_config_get_bool (mc_global.main_config, "FindFile", "content_case_sens", TRUE);
     options.content_regexp =
@@ -298,6 +300,8 @@ find_load_options (void)
         mc_config_get_bool (mc_global.main_config, "FindFile", "content_whole_words", FALSE);
     options.content_all_charsets =
         mc_config_get_bool (mc_global.main_config, "FindFile", "content_all_charsets", FALSE);
+    options.content_ignore_accents =
+        mc_config_get_bool (mc_global.main_config, "FindFile", "content_ignore_accents", FALSE);
     options.ignore_dirs_enable =
         mc_config_get_bool (mc_global.main_config, "FindFile", "ignore_dirs_enable", TRUE);
     options.ignore_dirs =
@@ -320,8 +324,8 @@ find_save_options (void)
     mc_config_set_bool (mc_global.main_config, "FindFile", "follow_symlinks",
                         options.follow_symlinks);
     mc_config_set_bool (mc_global.main_config, "FindFile", "file_skip_hidden", options.skip_hidden);
-    mc_config_set_bool (mc_global.main_config, "FindFile", "file_all_charsets",
-                        options.file_all_charsets);
+    mc_config_set_bool (mc_global.main_config, "FindFile", "file_ignore_accents",
+                        options.file_ignore_accents);
     mc_config_set_bool (mc_global.main_config, "FindFile", "content_case_sens",
                         options.content_case_sens);
     mc_config_set_bool (mc_global.main_config, "FindFile", "content_regexp",
@@ -332,6 +336,8 @@ find_save_options (void)
                         options.content_whole_words);
     mc_config_set_bool (mc_global.main_config, "FindFile", "content_all_charsets",
                         options.content_all_charsets);
+    mc_config_set_bool (mc_global.main_config, "FindFile", "content_ignore_accents",
+                        options.content_ignore_accents);
     mc_config_set_bool (mc_global.main_config, "FindFile", "ignore_dirs_enable",
                         options.ignore_dirs_enable);
     mc_config_set_string (mc_global.main_config, "FindFile", "ignore_dirs", options.ignore_dirs);
@@ -439,7 +445,7 @@ find_toggle_enable_params (void)
 
     widget_disable (WIDGET (file_pattern_cbox), disable);
     widget_disable (WIDGET (file_case_sens_cbox), disable);
-    widget_disable (WIDGET (file_all_charsets_cbox), disable);
+    widget_disable (WIDGET (file_ignore_accents_cbox), disable);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -450,6 +456,7 @@ find_toggle_enable_content (void)
     widget_disable (WIDGET (content_regexp_cbox), content_is_empty);
     widget_disable (WIDGET (content_case_sens_cbox), content_is_empty);
     widget_disable (WIDGET (content_all_charsets_cbox), content_is_empty);
+    widget_disable (WIDGET (content_ignore_accents_cbox), content_is_empty);
     widget_disable (WIDGET (content_whole_words_cbox), content_is_empty);
     widget_disable (WIDGET (content_first_hit_cbox), content_is_empty);
 }
@@ -577,7 +584,7 @@ find_parameters (WPanel *panel, char **start_dir, ssize_t *start_dir_len, char *
     const char *file_recurs_label = _ ("&Find recursively");
     const char *file_follow_symlinks = _ ("Follow s&ymlinks");
     const char *file_pattern_label = _ ("&Using shell patterns");
-    const char *file_all_charsets_label = _ ("&All charsets");
+    const char *file_ignore_accents_label = _ ("Ignore &accents");
     const char *file_case_label = _ ("Cas&e sensitive");
     const char *file_skip_hidden_label = _ ("S&kip hidden");
 
@@ -589,6 +596,7 @@ find_parameters (WPanel *panel, char **start_dir, ssize_t *start_dir_len, char *
     const char *content_all_charsets_label = _ ("A&ll charsets");
     const char *content_whole_words_label = _ ("&Whole words");
     const char *content_first_hit_label = _ ("Fir&st hit");
+    const char *content_ignore_accents_label = _ ("Ig&nore accents");
 
     const char *buts[] = {
         _ ("&Tree"),
@@ -609,7 +617,7 @@ find_parameters (WPanel *panel, char **start_dir, ssize_t *start_dir_len, char *
     cw = max (cw, str_term_width1 (file_recurs_label) + 4);
     cw = max (cw, str_term_width1 (file_follow_symlinks) + 4);
     cw = max (cw, str_term_width1 (file_pattern_label) + 4);
-    cw = max (cw, str_term_width1 (file_all_charsets_label) + 4);
+    cw = max (cw, str_term_width1 (file_ignore_accents_label) + 4);
     cw = max (cw, str_term_width1 (file_case_label) + 4);
     cw = max (cw, str_term_width1 (file_skip_hidden_label) + 4);
 
@@ -620,6 +628,7 @@ find_parameters (WPanel *panel, char **start_dir, ssize_t *start_dir_len, char *
     cw = max (cw, str_term_width1 (content_all_charsets_label) + 4);
     cw = max (cw, str_term_width1 (content_whole_words_label) + 4);
     cw = max (cw, str_term_width1 (content_first_hit_label) + 4);
+    cw = max (cw, str_term_width1 (content_ignore_accents_label) + 4);
 
     // button width
     b0 = str_term_width1 (buts[0]) + 3;
@@ -690,9 +699,9 @@ find_parameters (WPanel *panel, char **start_dir, ssize_t *start_dir_len, char *
     file_case_sens_cbox = check_new (y1++, x1, options.file_case_sens, file_case_label);
     group_add_widget (g, file_case_sens_cbox);
 
-    file_all_charsets_cbox =
-        check_new (y1++, x1, options.file_all_charsets, file_all_charsets_label);
-    group_add_widget (g, file_all_charsets_cbox);
+    file_ignore_accents_cbox =
+        check_new (y1++, x1, options.file_ignore_accents, file_ignore_accents_label);
+    group_add_widget (g, file_ignore_accents_cbox);
 
     skip_hidden_cbox = check_new (y1++, x1, options.skip_hidden, file_skip_hidden_label);
     group_add_widget (g, skip_hidden_cbox);
@@ -715,6 +724,10 @@ find_parameters (WPanel *panel, char **start_dir, ssize_t *start_dir_len, char *
     content_first_hit_cbox =
         check_new (y2++, x2, options.content_first_hit, content_first_hit_label);
     group_add_widget (g, content_first_hit_cbox);
+
+    content_ignore_accents_cbox =
+        check_new (y2++, x2, options.content_ignore_accents, content_ignore_accents_label);
+    group_add_widget (g, content_ignore_accents_cbox);
 
     // buttons
     y1 = max (y1, y2);
@@ -761,6 +774,7 @@ find_par_start:
         char *s;
 
         options.content_all_charsets = content_all_charsets_cbox->state;
+        options.content_ignore_accents = content_ignore_accents_cbox->state;
         options.content_case_sens = content_case_sens_cbox->state;
         options.content_regexp = content_regexp_cbox->state;
         options.content_first_hit = content_first_hit_cbox->state;
@@ -769,7 +783,7 @@ find_par_start:
         options.follow_symlinks = follow_sym_cbox->state;
         options.file_pattern = file_pattern_cbox->state;
         options.file_case_sens = file_case_sens_cbox->state;
-        options.file_all_charsets = file_all_charsets_cbox->state;
+        options.file_ignore_accents = file_ignore_accents_cbox->state;
         options.skip_hidden = skip_hidden_cbox->state;
         options.ignore_dirs_enable = ignore_dirs_cbox->state;
         g_free (options.ignore_dirs);
@@ -1699,11 +1713,15 @@ run_process (void)
         search_content_handle->is_case_sensitive = options.content_case_sens;
         search_content_handle->whole_words = options.content_whole_words;
         search_content_handle->is_all_charsets = options.content_all_charsets;
+        // accents are ignored in a normal search only, not in a regular expression
+        search_content_handle->ignore_accents =
+            options.content_ignore_accents && !options.content_regexp;
     }
     search_file_handle = mc_search_new (find_pattern, NULL);
     search_file_handle->search_type = options.file_pattern ? MC_SEARCH_T_GLOB : MC_SEARCH_T_REGEX;
     search_file_handle->is_case_sensitive = options.file_case_sens;
-    search_file_handle->is_all_charsets = options.file_all_charsets;
+    // accents are ignored with shell patterns only, not in a regular expression
+    search_file_handle->ignore_accents = options.file_ignore_accents && options.file_pattern;
     search_file_handle->is_entire_line = options.file_pattern;
 
     resuming = FALSE;

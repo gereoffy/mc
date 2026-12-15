@@ -100,7 +100,9 @@ For every push to `master` the following are published:
   follows the new data.
 * Fast search for plain strings, also backwards and in data from a pipe, with
   progress when the size is unknown (upstream PRs #5205, #5206, #5215).
-* "Ignore accents" option for normal searches (upstream PR #5216).
+* "Ignore accents" option for normal searches (upstream PR #5216), also in
+  Find File, for the file name (shell patterns, in place of "All charsets") and
+  for the content.
 * The status line shows the first and the last offset on the screen; F7 at the
   start of a file searches forward.
 
