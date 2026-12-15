@@ -50,6 +50,9 @@ GString *mc_search_regex_prepare_replace_str (mc_search_t *lc_mc_search, GString
 
 /* search/normal.c : */
 
+GString *mc_search__accents_translate (const char *charset, const mc_search_t *lc_mc_search,
+                                       const GString *str);
+
 void mc_search__cond_struct_new_init_normal (const char *charset, mc_search_t *lc_mc_search,
                                              mc_search_cond_t *mc_search_cond);
 gboolean mc_search__run_normal (mc_search_t *lc_mc_search, const void *user_data,

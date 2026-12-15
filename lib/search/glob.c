@@ -118,6 +118,134 @@ mc_search__glob_translate_to_regex (const GString *astr)
 }
 
 /* --------------------------------------------------------------------------------------------- */
+/**
+ * Like mc_search__glob_translate_to_regex(), but the literal parts of the pattern ignore accents:
+ * "kazmer*" finds "Kázmér.txt". Escaped characters are literal, a [...] class is kept as it is.
+ *
+ * @return regex, NULL if a literal part can't be translated in this charset
+ */
+
+static GString *
+mc_search__glob_translate_to_regex_accents (const char *charset, const mc_search_t *lc_mc_search,
+                                            const GString *astr)
+{
+    GString *buff, *lit;
+    gsize loop;
+    gboolean inside_group = FALSE;
+    gboolean ok = TRUE;
+
+    buff = g_string_sized_new (astr->len * 8);
+    lit = g_string_sized_new (32);
+
+#define FLUSH_LITERAL()                                                                            \
+    do                                                                                             \
+    {                                                                                              \
+        if (lit->len != 0)                                                                         \
+        {                                                                                          \
+            GString *t = mc_search__accents_translate (charset, lc_mc_search, lit);                \
+                                                                                                   \
+            if (t == NULL)                                                                         \
+                ok = FALSE;                                                                        \
+            else                                                                                   \
+            {                                                                                      \
+                g_string_append_len (buff, t->str, t->len);                                        \
+                g_string_free (t, TRUE);                                                           \
+            }                                                                                      \
+            g_string_set_size (lit, 0);                                                            \
+        }                                                                                          \
+    }                                                                                              \
+    while (FALSE)
+
+    for (loop = 0; loop < astr->len && ok; loop++)
+    {
+        const char c = astr->str[loop];
+
+        switch (c)
+        {
+        case '\\':
+            // an escaped character is literal
+            if (loop + 1 < astr->len)
+                loop++;
+            g_string_append_c (lit, astr->str[loop]);
+            continue;
+        case '*':
+            FLUSH_LITERAL ();
+            g_string_append (buff, inside_group ? ".*" : "(.*)");
+            continue;
+        case '?':
+            FLUSH_LITERAL ();
+            g_string_append (buff, inside_group ? "." : "(.)");
+            continue;
+        case ',':
+            if (!inside_group)
+                break;
+            FLUSH_LITERAL ();
+            g_string_append_c (buff, '|');
+            continue;
+        case '{':
+            FLUSH_LITERAL ();
+            g_string_append_c (buff, '(');
+            inside_group = TRUE;
+            continue;
+        case '}':
+            FLUSH_LITERAL ();
+            g_string_append_c (buff, ')');
+            inside_group = FALSE;
+            continue;
+        case '[':
+        {
+            // a class: copy it up to the closing ']' (a ']' right after '[' or '[!' is a member)
+            gsize end = loop + 1;
+
+            if (end < astr->len && (astr->str[end] == '!' || astr->str[end] == '^'))
+                end++;
+            if (end < astr->len && astr->str[end] == ']')
+                end++;
+            while (end < astr->len && astr->str[end] != ']')
+                end++;
+            if (end >= astr->len)
+                break;  // no closing ']': a literal '['
+
+            FLUSH_LITERAL ();
+            g_string_append_c (buff, '[');
+            loop++;
+            if (astr->str[loop] == '!')
+            {
+                g_string_append_c (buff, '^');
+                loop++;
+            }
+            for (; loop < end; loop++)
+            {
+                if (astr->str[loop] == '\\')
+                    g_string_append_c (buff, '\\');
+                g_string_append_c (buff, astr->str[loop]);
+            }
+            g_string_append_c (buff, ']');
+            continue;
+        }
+        default:
+            break;
+        }
+        g_string_append_c (lit, c);
+    }
+
+    if (ok)
+        FLUSH_LITERAL ();
+
+#undef FLUSH_LITERAL
+
+    g_string_free (lit, TRUE);
+
+    if (!ok)
+    {
+        g_string_free (buff, TRUE);
+        return NULL;
+    }
+
+    return buff;
+}
+
+/* --------------------------------------------------------------------------------------------- */
 
 static GString *
 mc_search__translate_replace_glob_to_regex (const char *str)
@@ -169,9 +297,18 @@ void
 mc_search__cond_struct_new_init_glob (const char *charset, mc_search_t *lc_mc_search,
                                       mc_search_cond_t *mc_search_cond)
 {
-    GString *tmp;
+    GString *tmp = NULL;
 
-    tmp = mc_search__glob_translate_to_regex (mc_search_cond->str);
+    if (lc_mc_search->ignore_accents)
+    {
+        tmp = mc_search__glob_translate_to_regex_accents (charset, lc_mc_search,
+                                                          mc_search_cond->str);
+        // in a raw (8-bit) regex the literal parts already match both cases
+        if (tmp != NULL)
+            mc_search_cond->case_handled = TRUE;
+    }
+    if (tmp == NULL)
+        tmp = mc_search__glob_translate_to_regex (mc_search_cond->str);
     g_string_free (mc_search_cond->str, TRUE);
 
     if (lc_mc_search->is_entire_line)

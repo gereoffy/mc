@@ -328,6 +328,24 @@ mc_search__accents_translate_8bit (const char *charset, const GString *str, gboo
 /* --------------------------------------------------------------------------------------------- */
 /*** public functions ****************************************************************************/
 /* --------------------------------------------------------------------------------------------- */
+/**
+ * Translate a literal string to a regex that ignores accents (see the functions above).
+ *
+ * @return regex, NULL if the string can't be translated in this charset
+ */
+
+GString *
+mc_search__accents_translate (const char *charset, const mc_search_t *lc_mc_search,
+                              const GString *str)
+{
+    if (str_isutf8 (charset))
+        return mc_search__accents_translate_utf8 (str, lc_mc_search->is_case_sensitive,
+                                                  mc_global.utf8_display);
+
+    return mc_search__accents_translate_8bit (charset, str, lc_mc_search->is_case_sensitive);
+}
+
+/* --------------------------------------------------------------------------------------------- */
 
 void
 mc_search__cond_struct_new_init_normal (const char *charset, mc_search_t *lc_mc_search,
@@ -336,14 +354,7 @@ mc_search__cond_struct_new_init_normal (const char *charset, mc_search_t *lc_mc_
     GString *accents_regex = NULL;
 
     if (lc_mc_search->ignore_accents)
-    {
-        if (str_isutf8 (charset))
-            accents_regex = mc_search__accents_translate_utf8 (
-                mc_search_cond->str, lc_mc_search->is_case_sensitive, mc_global.utf8_display);
-        else
-            accents_regex = mc_search__accents_translate_8bit (charset, mc_search_cond->str,
-                                                               lc_mc_search->is_case_sensitive);
-    }
+        accents_regex = mc_search__accents_translate (charset, lc_mc_search, mc_search_cond->str);
 
     if (accents_regex != NULL)
     {
