@@ -52,6 +52,7 @@
 
 #include <config.h>
 #include <errno.h>
+#include <poll.h>
 #include <pwd.h>
 #include <grp.h>
 #include <stdlib.h>
@@ -666,7 +667,7 @@ shell_open_archive_talk (struct vfs_class *me, struct vfs_s_super *super)
 /* --------------------------------------------------------------------------------------------- */
 
 static int
-shell_open_archive_int (struct vfs_class *me, struct vfs_s_super *super)
+shell_connect (struct vfs_class *me, struct vfs_s_super *super)
 {
     gboolean ftalk;
 
@@ -698,6 +699,17 @@ shell_open_archive_int (struct vfs_class *me, struct vfs_s_super *super)
     vfs_print_message ("%s", _ ("shell: Getting host info..."));
     if (shell_info (me, super))
         SHELL_SUPER (super)->scr_env = shell_set_env (SHELL_SUPER (super)->host_flags);
+
+    return 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static int
+shell_open_archive_int (struct vfs_class *me, struct vfs_s_super *super)
+{
+    if (shell_connect (me, super) != 0)
+        return -1;
 
 #if 0
     super->name =
@@ -751,6 +763,60 @@ shell_open_archive (struct vfs_s_super *super, const vfs_path_t *vpath,
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* TRUE if the connection is gone: an idle connection has nothing to read, so EOF (ssh has
+ * exited, e.g. the server closed the connection hours ago) or anything else on it means it
+ * cannot be used anymore */
+static gboolean
+shell_connection_lost (struct vfs_s_super *super)
+{
+    shell_super_t *shell_super = SHELL_SUPER (super);
+    struct pollfd pfd;
+
+    if (shell_super->sockr == -1 || shell_super->sockw == -1)
+        return TRUE;
+
+    pfd.fd = shell_super->sockr;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+
+    return (poll (&pfd, 1, 0) > 0);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/* Open a new ssh connection for a superblock whose connection was lost, keep the cached
+ * directories */
+
+static gboolean
+shell_reconnect (struct vfs_class *me, struct vfs_s_super *super)
+{
+    shell_super_t *shell_super = SHELL_SUPER (super);
+
+    if (shell_super->sockw != -1)
+    {
+        close (shell_super->sockw);
+        shell_super->sockw = -1;
+    }
+    if (shell_super->sockr != -1)
+    {
+        close (shell_super->sockr);
+        shell_super->sockr = -1;
+    }
+    if (shell_super->scr_env != NULL)
+    {
+        g_string_free (shell_super->scr_env, TRUE);
+        shell_super->scr_env = NULL;
+    }
+    shell_super->host_flags = 0;
+    shell_super->batch_left = 0;
+
+    vfs_print_message (_ ("shell: Connection lost, reconnecting to %s..."),
+                       super->path_element->host);
+
+    return (shell_connect (me, super) == 0);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static int
 shell_archive_same (const vfs_path_element_t *vpath_element, struct vfs_s_super *super,
                     const vfs_path_t *vpath, void *cookie)
@@ -773,6 +839,12 @@ shell_archive_same (const vfs_path_element_t *vpath_element, struct vfs_s_super 
         : 0;
 
     vfs_path_element_free (path_element);
+
+    /* the connection of an unused superblock may have been lost long ago: reconnect. If it
+     * fails, the next command reports the error, and the next use tries again. */
+    if (result == 1 && super->fd_usage <= 0 && SHELL_SUPER (super)->batch_left == 0
+        && shell_connection_lost (super))
+        (void) shell_reconnect (super->me, super);
 
     return result;
 }
@@ -944,6 +1016,8 @@ shell_dir_load (struct vfs_class *me, struct vfs_s_inode *dir, const char *remot
     struct vfs_s_entry *ent = NULL;
     char *quoted_path;
     int reply_code;
+    gboolean got_reply = FALSE;
+    gboolean retried = FALSE;
 
     /*
      * Simple SHELL debug interface :]
@@ -958,9 +1032,9 @@ shell_dir_load (struct vfs_class *me, struct vfs_s_inode *dir, const char *remot
     dir->timestamp = g_get_monotonic_time () + shell_directory_timeout * G_USEC_PER_SEC;
 
     quoted_path = str_shell_escape (remote_path);
+resend:
     (void) shell_command_v (me, super, NONE, SHELL_SUPER (super)->scr_ls, "SHELL_FILENAME=%s;\n",
                             quoted_path);
-    g_free (quoted_path);
 
     ent = vfs_s_generate_entry (me, NULL, dir, 0);
 
@@ -974,9 +1048,18 @@ shell_dir_load (struct vfs_class *me, struct vfs_s_inode *dir, const char *remot
         if ((res == 0) || (res == EINTR))
         {
             vfs_s_free_entry (me, ent);
+            /* the connection broke when the command was sent (it looked alive, but the server
+             * or a router had dropped it): reconnect and send it again, once */
+            if (res == 0 && !got_reply && !retried && shell_reconnect (me, super))
+            {
+                retried = TRUE;
+                goto resend;
+            }
+            g_free (quoted_path);
             me->verrno = ECONNRESET;
             goto error;
         }
+        got_reply = TRUE;
         if (me->logfile != NULL)
         {
             fputs (buffer, me->logfile);
@@ -995,6 +1078,7 @@ shell_dir_load (struct vfs_class *me, struct vfs_s_inode *dir, const char *remot
         }
     }
 
+    g_free (quoted_path);
     vfs_s_free_entry (me, ent);
     reply_code = shell_decode_reply (buffer + 4, 0);
     if (reply_code == COMPLETE)

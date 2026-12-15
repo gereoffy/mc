@@ -55,6 +55,9 @@ For every push to `master` the following are published:
 * Times in UTC: the file times are right even if the time zone of the remote
   host differs (a server running in UTC, for example), and keep the seconds
   (upstream ticket #5059; needs perl on the host).
+* **Lost connections**: when the connection broke while it was not used (the
+  server or a router dropped it after hours, the computer was asleep), mc
+  connects again instead of failing with "Connection reset by peer".
 
 ### SFTP
 
