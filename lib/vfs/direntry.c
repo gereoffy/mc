@@ -1197,13 +1197,16 @@ vfs_s_get_path (const vfs_path_t *vpath, struct vfs_s_super **archive, int flags
         vpath_archive = vfs_path_clone (vpath);
         vfs_path_remove_element_by_index (vpath_archive, -1);
 
+        path_element->class->verrno = 0;
         result = subclass->open_archive (super, vpath_archive, path_element);
         vfs_path_free (vpath_archive, TRUE);
     }
     if (result == -1)
     {
         vfs_s_free_super (path_element->class, super);
-        path_element->class->verrno = EIO;
+        // keep "cancelled by the user": no error message for it
+        if (path_element->class->verrno != ECANCELED)
+            path_element->class->verrno = EIO;
         return NULL;
     }
     if (super->name == NULL)

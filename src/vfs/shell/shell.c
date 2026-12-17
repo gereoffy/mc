@@ -53,6 +53,8 @@
 #include <config.h>
 #include <errno.h>
 #include <poll.h>
+#include <signal.h>
+#include <sys/wait.h>
 #include <pwd.h>
 #include <grp.h>
 #include <stdlib.h>
@@ -160,6 +162,7 @@ typedef struct
     char *scr_info;
     int host_flags;
     GString *scr_env;
+    pid_t pid;  // the ssh (or rsh) process
     int linear_files;  // the files opened for a linear read: they use the connection
 
     // a batch read (see shell_batch()): the files sent by getmany are still to be read
@@ -482,6 +485,7 @@ shell_pipeopen (struct vfs_s_super *super, const char *path, const char *argv[])
         if (res < 0)
             vfs_die ("Cannot fork(): %m.");
         // We are the parent
+        SHELL_SUPER (super)->pid = res;
         close (fileset1[0]);
         SHELL_SUPER (super)->sockw = fileset1[1];
         close (fileset2[1]);
@@ -498,6 +502,10 @@ shell_pipeopen (struct vfs_s_super *super, const char *path, const char *argv[])
         res = open ("/dev/null", O_WRONLY);
         close (fileset2[0]);
         close (fileset2[1]);
+        /* mc ignores Ctrl-C while ssh may ask for a password: let Ctrl-C stop ssh, e.g. when it
+         * is waiting for an unreachable host (SIG_IGN would be inherited by ssh) */
+        signal (SIGINT, SIG_DFL);
+        signal (SIGQUIT, SIG_DFL);
         my_execvp (path, (char **) argv);
         my_exit (3);
     }
@@ -684,7 +692,19 @@ shell_connect (struct vfs_class *me, struct vfs_s_super *super)
     post_exec ();
 
     if (!ftalk)
+    {
+        int status;
+
+        // ssh stopped by Ctrl-C: the user cancelled connecting, no error message
+        if (SHELL_SUPER (super)->pid > 0
+            && waitpid (SHELL_SUPER (super)->pid, &status, WNOHANG) == SHELL_SUPER (super)->pid
+            && WIFSIGNALED (status) && WTERMSIG (status) == SIGINT)
+        {
+            SHELL_SUPER (super)->pid = 0;
+            ERRNOR (ECANCELED, -1);
+        }
         ERRNOR (E_PROTO, -1);
+    }
 
     vfs_print_message ("%s", _ ("shell: Sending initial line..."));
 
