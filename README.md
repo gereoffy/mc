@@ -58,6 +58,8 @@ For every push to `master` the following are published:
 * **Lost connections**: when the connection broke while it was not used (the
   server or a router dropped it after hours, the computer was asleep), mc
   connects again instead of failing with "Connection reset by peer".
+* **Ctrl-C while connecting**: stops connecting, e.g. to a host that doesn't
+  answer, at once and without an error message (it was ignored until ssh gave up).
 
 ### SFTP
 
