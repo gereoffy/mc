@@ -1243,6 +1243,7 @@ static void
 batch_owner_update (file_op_context_t *ctx, int owner, int add, gboolean ok)
 {
     gpointer key = GINT_TO_POINTER (owner);
+    gpointer value;
     int left = 0;
 
     if (owner < 0)
@@ -1251,7 +1252,10 @@ batch_owner_update (file_op_context_t *ctx, int owner, int add, gboolean ok)
     if (ctx->batch_owners == NULL)
         ctx->batch_owners = g_hash_table_new (g_direct_hash, g_direct_equal);
     else if (g_hash_table_contains (ctx->batch_owners, key))
-        left = GPOINTER_TO_INT (g_hash_table_lookup (ctx->batch_owners, key));
+    {
+        value = g_hash_table_lookup (ctx->batch_owners, key);
+        left = GPOINTER_TO_INT (value);
+    }
 
     if (!ok)
         left = -1;
