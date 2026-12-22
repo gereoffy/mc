@@ -100,7 +100,8 @@ For every push to `master` the following are published:
 ### Viewer (mcview)
 
 * **Filter (F6)**: show only the lines containing a string; long lines are
-  wrapped (F2) as without the filter; Shift-F6 turns it off.
+  wrapped (F2) as without the filter; Shift-F6 turns it off. A search (F7)
+  looks at the lines shown only.
 * **Wrapped lines are marked**: the continuation rows of a long line start with
   a dim `↪`, so a new line can be told from the rest of the previous one
   (`mcview_wrap_marker` in the ini file; empty turns it off).
@@ -108,6 +109,9 @@ For every push to `master` the following are published:
   follows the new data.
 * Fast search for plain strings, also backwards and in data from a pipe, with
   progress when the size is unknown (upstream PRs #5205, #5206, #5215).
+* Backward search for a regular expression (and the other non-plain searches)
+  goes line by line: it took a time growing with the square of the distance
+  to the match (hours in a large log), without progress or a way to stop it.
 * "Ignore accents" option for normal searches (upstream PR #5216), also in
   Find File, for the file name (shell patterns, in place of "All charsets") and
   for the content.
