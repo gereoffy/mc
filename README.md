@@ -102,6 +102,10 @@ For every push to `master` the following are published:
 * **Filter (F6)**: show only the lines containing a string; long lines are
   wrapped (F2) as without the filter; Shift-F6 turns it off. A search (F7)
   looks at the lines shown only.
+* **Search for the lines without a string** (F7, "Lines without it"): finds
+  the next (or previous) line without a match; with the filter on, among the
+  lines shown, e.g. filter for `vt_detect:`, then search for the lines without
+  `queries=0`.
 * **Wrapped lines are marked**: the continuation rows of a long line start with
   a dim `↪`, so a new line can be told from the rest of the previous one
   (`mcview_wrap_marker` in the ini file; empty turns it off).

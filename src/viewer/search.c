@@ -58,6 +58,7 @@ mcview_search_options_t mcview_search_options = {
     .whole_words = FALSE,
     .all_codepages = FALSE,
     .ignore_accents = FALSE,
+    .invert = FALSE,
 };
 
 /*** file scope macro definitions ****************************************************************/
@@ -669,6 +670,106 @@ mcview_find (mcview_search_status_msg_t *ssm, off_t search_start, off_t search_e
 }
 
 /* --------------------------------------------------------------------------------------------- */
+/**
+ * The next (or previous) line without a match from search_start, with the filter on a line shown
+ * only: the whole line is the result.
+ */
+
+static gboolean
+mcview_find_line_without (mcview_search_status_msg_t *ssm, off_t search_start, off_t search_end,
+                          gsize *len)
+{
+    WView *view = ssm->view;
+    const gboolean backwards = mcview_search_options.backwards;
+    const gboolean filtered = mcview_filter_on (view);
+    gboolean first = TRUE;
+    off_t bol, eol = 0;
+    guint i = 0;
+
+    view->search_numNeedSkipChar = 0;
+    search_cb_char_curr_index = -1;
+    ssm->searched_end = search_end;
+
+    /* the lines that start at search_start or after it (forwards), or the line of search_start
+       and those before it (backwards) */
+    bol = mcview_bol (view, search_start, 0);
+    if (filtered)
+    {
+        i = mcview_filter_find (view, bol);
+        if (i < view->filter_lines->len && mcview_filter_line (view, i) == bol
+            && (backwards || bol < search_start))
+            i++;
+    }
+    else if (!backwards && bol < search_start)
+        bol = mcview_eol (view, search_start);
+
+    while (TRUE)
+    {
+        gsize match_len;
+
+        if (filtered)
+        {
+            if (backwards)
+            {
+                if (i == 0)
+                    break;
+                bol = mcview_filter_line (view, --i);
+            }
+            else
+            {
+                if (i >= view->filter_lines->len && mcview_filter_count (view, i + 1) <= i)
+                    break;
+                bol = mcview_filter_line (view, i++);
+            }
+        }
+        else if (!first)
+        {
+            if (!backwards)
+                bol = eol;
+            else if (bol == 0)
+                break;
+            else
+                bol = mcview_bol (view, bol - 1, 0);
+        }
+        first = FALSE;
+
+        if (!backwards && bol >= search_end)
+            break;
+
+        eol = mcview_eol (view, bol);
+        if (eol == bol)
+            break;  // the end of the data
+
+        if (view->search->update_fn != NULL
+            && view->search->update_fn (ssm, bol) == MC_SEARCH_CB_ABORT)
+        {
+            mc_search_set_error (view->search, MC_SEARCH_E_ABORT, NULL);
+            return FALSE;
+        }
+
+        if (!mcview_find_in_line (ssm, bol, eol, bol, eol, FALSE, &match_len))
+        {
+            off_t end = eol;
+            int c;
+
+            if (view->search->error != MC_SEARCH_E_NOTFOUND)
+                return FALSE;
+
+            // the line without its end
+            while (end > bol && mcview_get_byte (view, end - 1, &c) && (c == '\n' || c == '\r'))
+                end--;
+            view->search->normal_offset = bol;
+            *len = (gsize) (end - bol);
+            mc_search_set_error (view->search, MC_SEARCH_E_OK, NULL);
+            return TRUE;
+        }
+    }
+
+    mc_search_set_error (view->search, MC_SEARCH_E_NOTFOUND, "%s", _ (STR_E_NOTFOUND));
+    return FALSE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
 /** mcview_find(), but with the filter on in the lines shown only. */
 
 static gboolean
@@ -678,6 +779,9 @@ mcview_find_shown (mcview_search_status_msg_t *ssm, off_t search_start, off_t se
     WView *view = ssm->view;
     off_t bol;
     guint i;
+
+    if (mcview_search_options.invert && !view->mode_flags.hex)
+        return mcview_find_line_without (ssm, search_start, search_end, len);
 
     if (!mcview_filter_on (view))
         return mcview_find (ssm, search_start, search_end, len);

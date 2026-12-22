@@ -226,6 +226,7 @@ typedef struct mcview_search_options_t
     gboolean whole_words;
     gboolean all_codepages;
     gboolean ignore_accents;
+    gboolean invert;  // find the lines without a match (not in the hex view)
 } mcview_search_options_t;
 
 /*** global variables defined in .c file *********************************************************/

@@ -90,6 +90,7 @@ mcview_dialog_search (WView *view)
                 QUICK_CHECKBOX (_ ("&All charsets"), &mcview_search_options.all_codepages, NULL),
                 QUICK_CHECKBOX (_ ("&Ignore accents"), &mcview_search_options.ignore_accents,
                                 NULL),
+                QUICK_CHECKBOX (_ ("Lines with&out it"), &mcview_search_options.invert, NULL),
             QUICK_STOP_COLUMNS,
             QUICK_BUTTONS_OK_CANCEL,
             QUICK_END,
