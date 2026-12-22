@@ -129,14 +129,18 @@ int shell_directory_timeout = 900;
 // progress less often on a slow one)
 #define SHELL_STREAM_SIZE (4 * 1024 * 1024)
 
-/* A file read at random places (VFS_CTL_RANDOM_ACCESS: the viewer) is read in pieces (one get
-   command each), so the read can be stopped or moved elsewhere (lseek) without reading the rest of
-   the file: the first piece is small, the next ones are twice as large, up to SHELL_CHUNK_MAX. */
+/* A file read at random places (VFS_CTL_RANDOM_ACCESS: the viewer, the file type check) is read in
+   pieces (one get command each) kept in memory, so the reads moving back and forth are served
+   from there: the first piece is small, the next ones in a row are as large as all before them
+   (64K, 64K, 128K, ...: the first 1M in 5 pieces), up to SHELL_CHUNK_MAX. The pieces are kept until
+   SHELL_CACHE_MAX bytes in all (the least recently used go first) or until any other command (a
+   file may have changed). */
 #define SHELL_CHUNK_MIN (64 * 1024)
 #define SHELL_CHUNK_MAX (1024 * 1024)
-/* when a read stops, the rest of the file (or piece) is read and thrown away up to this size, above
-   it the connection is closed (and opened again by the next command) */
-#define SHELL_DRAIN_MAX SHELL_CHUNK_MAX
+#define SHELL_CACHE_MAX (4 * 1024 * 1024)
+/* when a read stops, the rest of the file is read and thrown away up to this size, above it the
+   connection is closed (and opened again by the next command) */
+#define SHELL_DRAIN_MAX (1024 * 1024)
 
 /* the files of a batch read with one getmany command: at most this many, with names of at most
    this length in all (the arguments of the perl run on the host), and at most this much data
@@ -146,6 +150,16 @@ int shell_directory_timeout = 900;
 #define SHELL_BATCH_DATA_SIZE  (16 * 1024 * 1024)
 
 /*** file scope type declarations ****************************************************************/
+
+/* a piece of a file read at random places */
+typedef struct
+{
+    char *path;
+    off_t offset;
+    off_t run;  // the bytes read in a row up to the end of this piece
+    size_t len;
+    char *data;
+} shell_piece_t;
 
 typedef struct
 {
@@ -173,7 +187,10 @@ typedef struct
     GString *scr_env;
     pid_t pid;  // the ssh (or rsh) process
     int linear_files;  // the files opened for a linear read: they use the connection
-    vfs_file_handler_t *reading;  // the file whose piece is on the way now (not a batch)
+    vfs_file_handler_t *reading;  // the file whose data is on the way now (not a batch)
+    GQueue pieces;                // shell_piece_t: the most recently used first
+    size_t pieces_size;
+    gboolean keep_pieces;  // the command is a get for a piece: the pieces are still valid
 
     // a batch read (see shell_batch()): the files sent by getmany are still to be read
     int batch_left;
@@ -199,12 +216,9 @@ typedef struct
 
     gboolean linear;  // counted in linear_files of the super
 
-    // read by a get command (not a batch): the data on the way is at offset, total bytes long
-    gboolean chunked;
-    gboolean random;  // VFS_CTL_RANDOM_ACCESS: read in pieces
-    off_t offset;
-    off_t chunk;    // the size of the next piece
-    gboolean more;  // the file may go on after this piece
+    gboolean chunked;  // read by a get command (not a batch)
+    gboolean random;   // VFS_CTL_RANDOM_ACCESS: read in pieces, from memory
+    off_t offset;      // random: the position
 } shell_file_handler_t;
 
 /*** forward declarations (file scope functions) *************************************************/
@@ -343,6 +357,7 @@ shell_get_reply (struct vfs_class *me, int sock, char *string_buf, int string_le
 
 static void shell_linear_abort (struct vfs_class *me, vfs_file_handler_t *fh);
 static gboolean shell_reconnect (struct vfs_class *me, struct vfs_s_super *super);
+static void shell_pieces_clear (struct vfs_s_super *super);
 
 static int
 shell_command (struct vfs_class *me, struct vfs_s_super *super, int wait_reply, const char *cmd,
@@ -358,8 +373,12 @@ shell_command (struct vfs_class *me, struct vfs_s_super *super, int wait_reply, 
         return TRANSIENT;
     }
 
-    /* a piece of a file being read is on the way: stop it, the next read of that file asks for
-       its data again (from the position reached) */
+    // any other command may change a file: the pieces read are not valid any more
+    if (!SHELL_SUPER (super)->keep_pieces)
+        shell_pieces_clear (super);
+
+    /* a file being read is on the way: stop it, the next read of that file asks for its data
+       again (from the position reached) */
     if (SHELL_SUPER (super)->reading != NULL)
     {
         vfs_file_handler_t *fh = SHELL_SUPER (super)->reading;
@@ -482,6 +501,29 @@ shell_new_archive (struct vfs_class *me)
 /* --------------------------------------------------------------------------------------------- */
 
 static void
+shell_piece_free (gpointer data)
+{
+    shell_piece_t *piece = (shell_piece_t *) data;
+
+    g_free (piece->path);
+    g_free (piece->data);
+    g_free (piece);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+shell_pieces_clear (struct vfs_s_super *super)
+{
+    shell_super_t *shell_super = SHELL_SUPER (super);
+
+    g_queue_clear_full (&shell_super->pieces, shell_piece_free);
+    shell_super->pieces_size = 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
 shell_free_archive (struct vfs_class *me, struct vfs_s_super *super)
 {
     shell_super_t *shell_super = SHELL_SUPER (super);
@@ -509,6 +551,8 @@ shell_free_archive (struct vfs_class *me, struct vfs_s_super *super)
 
     if (shell_super->scr_env != NULL)
         g_string_free (shell_super->scr_env, TRUE);
+
+    shell_pieces_clear (super);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -1533,10 +1577,11 @@ shell_batch_skip (struct vfs_class *me, struct vfs_s_super *super)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* Ask for the piece of the file at offset */
+/* Ask for the file from offset (length bytes, 0: the rest of the file); the size of the data
+   coming is in shell->total */
 
 static int
-shell_linear_chunk (struct vfs_class *me, vfs_file_handler_t *fh, off_t offset)
+shell_get (struct vfs_class *me, vfs_file_handler_t *fh, off_t offset, off_t length)
 {
     shell_file_handler_t *shell = SHELL_FILE_HANDLER (fh);
     struct vfs_s_super *super = VFS_FILE_HANDLER_SUPER (fh);
@@ -1554,31 +1599,127 @@ shell_linear_chunk (struct vfs_class *me, vfs_file_handler_t *fh, off_t offset)
     quoted_name = str_shell_escape (name);
     g_free (name);
 
-    /* SHELL_LENGTH: a piece only (0: the rest of the file); a get script that doesn't know it sends
-       the rest of the file */
+    // SHELL_LENGTH: a piece only; a get script that doesn't know it sends the rest of the file
     reply = shell_command_v (me, super, WANT_STRING, SHELL_SUPER (super)->scr_get,
                              "SHELL_FILENAME=%s SHELL_START_OFFSET=%" PRIuMAX
                              " SHELL_LENGTH=%" PRIuMAX ";\n",
-                             quoted_name, (uintmax_t) offset,
-                             (uintmax_t) (shell->random ? shell->chunk : 0));
+                             quoted_name, (uintmax_t) offset, (uintmax_t) length);
     g_free (quoted_name);
 
     if (reply != PRELIM)
         ERRNOR (E_REMOTE, 0);
-    fh->linear = LS_LINEAR_OPEN;
     shell->chunked = TRUE;
-    shell->offset = offset;
     shell->got = 0;
     errno = 0;
     shell->total = (off_t) g_ascii_strtoll (reply_str, NULL, 10);
     if (errno != 0 || shell->total < 0)
         ERRNOR (E_REMOTE, 0);
 
-    // a full piece: there may be more
-    shell->more = shell->random && shell->total == shell->chunk;
-    shell->chunk = MIN (shell->chunk * 2, SHELL_CHUNK_MAX);
-    SHELL_SUPER (super)->reading = fh;
     return 1;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/* Read the piece of the file at offset: from memory if it has been read, else by a get command */
+
+static const shell_piece_t *
+shell_piece_get (struct vfs_class *me, vfs_file_handler_t *fh, off_t offset)
+{
+    shell_file_handler_t *shell = SHELL_FILE_HANDLER (fh);
+    struct vfs_s_super *super = VFS_FILE_HANDLER_SUPER (fh);
+    shell_super_t *shell_super = SHELL_SUPER (super);
+    shell_piece_t *piece = NULL;
+    off_t run = 0;
+    off_t length;
+    char *path;
+    GList *l;
+    int ok;
+
+    path = vfs_s_fullpath (me, fh->ino);
+    if (path == NULL)
+        return NULL;
+
+    for (l = shell_super->pieces.head; l != NULL; l = g_list_next (l))
+    {
+        shell_piece_t *p = (shell_piece_t *) l->data;
+
+        if (strcmp (p->path, path) != 0)
+            continue;
+        if (offset >= p->offset && offset < p->offset + (off_t) p->len)
+        {
+            // the most recently used first
+            g_queue_unlink (&shell_super->pieces, l);
+            g_queue_push_head_link (&shell_super->pieces, l);
+            g_free (path);
+            return p;
+        }
+        if (p->offset + (off_t) p->len == offset)
+            run = p->run;  // read in a row
+    }
+
+    length = CLAMP (run, SHELL_CHUNK_MIN, SHELL_CHUNK_MAX);
+
+    shell_super->keep_pieces = TRUE;
+    ok = shell_get (me, fh, offset, length);
+    shell_super->keep_pieces = FALSE;
+    if (ok == 0)
+    {
+        g_free (path);
+        return NULL;
+    }
+
+    piece = g_new0 (shell_piece_t, 1);
+    piece->path = path;
+    piece->offset = offset;
+    piece->run = run + length;
+    piece->len = (size_t) MIN (shell->total, length);
+    piece->data = g_malloc (MAX (piece->len, 1));
+
+    while (shell->got < (off_t) piece->len)
+    {
+        ssize_t n;
+
+        n = read (shell_super->sockr, piece->data + shell->got, piece->len - shell->got);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+        {
+            // the connection is broken
+            shell_disconnect (super);
+            shell_piece_free (piece);
+            shell->got = shell->total = 0;
+            ERRNOR (n < 0 ? errno : ECONNRESET, NULL);
+        }
+        shell->got += n;
+    }
+
+    if (shell->total > (off_t) piece->len)
+        shell_disconnect (super);  // an old get script: the rest of the file is coming
+    else if (shell_get_reply (me, shell_super->sockr, NULL, 0) != COMPLETE)
+    {
+        shell_piece_free (piece);
+        shell->got = shell->total = 0;
+        ERRNOR (E_REMOTE, NULL);
+    }
+    shell->got = shell->total = 0;
+
+    if (piece->len == 0)
+    {
+        // the end of the file
+        shell_piece_free (piece);
+        return NULL;
+    }
+
+    g_queue_push_head (&shell_super->pieces, piece);
+    shell_super->pieces_size += piece->len;
+    while (shell_super->pieces_size > SHELL_CACHE_MAX && shell_super->pieces.length > 1)
+    {
+        shell_piece_t *old = (shell_piece_t *) g_queue_pop_tail (&shell_super->pieces);
+
+        shell_super->pieces_size -= old->len;
+        shell_piece_free (old);
+    }
+
+    return piece;
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -1594,8 +1735,21 @@ shell_linear_start (struct vfs_class *me, vfs_file_handler_t *fh, off_t offset)
     if (SHELL_SUPER (super)->batch_left > 0)
         return shell_batch_start (me, fh, offset);
 
-    shell->chunk = SHELL_CHUNK_MIN;
-    return shell_linear_chunk (me, fh, offset);
+    if (shell->random)
+    {
+        // nothing asked yet: the reads ask for the pieces
+        fh->linear = LS_LINEAR_OPEN;
+        shell->chunked = TRUE;
+        shell->offset = offset;
+        shell->got = shell->total = 0;
+        return 1;
+    }
+
+    if (shell_get (me, fh, offset, 0) == 0)
+        return 0;
+    fh->linear = LS_LINEAR_OPEN;
+    SHELL_SUPER (super)->reading = fh;
+    return 1;
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -1657,29 +1811,31 @@ shell_linear_read (struct vfs_class *me, vfs_file_handler_t *fh, void *buf, size
     if (len == 0)
         return 0;
 
-    while (shell->got == shell->total)
+    if (shell->random)
     {
-        // the piece has been read: its reply, then the next piece
+        const shell_piece_t *piece;
+
+        me->verrno = 0;
+        piece = shell_piece_get (me, fh, shell->offset);
+        if (piece == NULL)
+            return me->verrno == 0 ? 0 : -1;
+        len = MIN (len, piece->len - (size_t) (shell->offset - piece->offset));
+        memcpy (buf, piece->data + (shell->offset - piece->offset), len);
+        shell->offset += len;
+        return (ssize_t) len;
+    }
+
+    if (shell->got == shell->total)
+    {
+        // all has been read: its reply
         if (!shell->chunked || SHELL_SUPER (super)->reading == fh)
         {
             SHELL_SUPER (super)->reading = NULL;
             if (shell_get_reply (me, SHELL_SUPER (super)->sockr, NULL, 0) != COMPLETE)
-            {
-                shell->more = FALSE;
                 ERRNOR (E_REMOTE, -1);
-            }
         }
-        if (!shell->chunked || !shell->more)
-        {
-            shell->chunked = TRUE;  // the reply has been read
-            shell->more = FALSE;
-            return 0;
-        }
-        if (shell_linear_chunk (me, fh, shell->offset + shell->total) == 0)
-        {
-            shell->more = FALSE;
-            return -1;
-        }
+        shell->chunked = TRUE;  // the reply has been read
+        return 0;
     }
 
     len = MIN ((size_t) (shell->total - shell->got), len);
@@ -1700,7 +1856,6 @@ shell_linear_read (struct vfs_class *me, vfs_file_handler_t *fh, void *buf, size
 
     // the connection is broken
     shell_linear_abort (me, fh);
-    shell->more = FALSE;
     ERRNOR (n < 0 ? errno : ECONNRESET, -1);
 }
 
