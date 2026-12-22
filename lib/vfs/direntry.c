@@ -567,7 +567,14 @@ vfs_s_read (void *fh, char *buffer, size_t count)
         vfs_die ("linear_start() did not set linear_state!");
 
     if (file->linear == LS_LINEAR_OPEN)
-        return VFS_SUBCLASS (me)->linear_read (me, file, buffer, count);
+    {
+        ssize_t n;
+
+        n = VFS_SUBCLASS (me)->linear_read (me, file, buffer, count);
+        if (n > 0)
+            file->pos += n;  // where a linear read goes on after an lseek()
+        return n;
+    }
 
     if (file->handle != -1)
     {
@@ -616,7 +623,32 @@ vfs_s_lseek (void *fh, off_t offset, int whence)
     off_t size = file->ino->st.st_size;
 
     if (file->linear == LS_LINEAR_OPEN)
-        vfs_die ("cannot lseek() after linear_read!");
+    {
+        /* elsewhere: stop the linear read, it starts again at the new position (the viewer reads
+           a large remote file this way, without a local copy of the whole file) */
+        switch (whence)
+        {
+        case SEEK_CUR:
+            offset += file->pos;
+            break;
+        case SEEK_END:
+            offset += size;
+            break;
+        default:
+            break;
+        }
+        if (offset < 0)
+            offset = 0;
+        if (offset != file->pos)
+        {
+            struct vfs_class *me = VFS_FILE_HANDLER_SUPER (fh)->me;
+
+            VFS_SUBCLASS (me)->linear_close (me, file);
+            file->linear = LS_LINEAR_PREOPEN;
+            file->pos = offset;
+        }
+        return file->pos;
+    }
 
     if (file->handle != -1)
     {  // If we have local file opened, we want to work with it

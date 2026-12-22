@@ -117,7 +117,8 @@ typedef enum
 /* Operations for mc_ctl - on open file */
 enum
 {
-    VFS_CTL_IS_NOTREADY
+    VFS_CTL_IS_NOTREADY,
+    VFS_CTL_RANDOM_ACCESS  // the file is read at random places (the viewer): read it in pieces
 };
 
 /* Operations for mc_setctl - on path */

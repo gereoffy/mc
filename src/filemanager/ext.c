@@ -44,6 +44,7 @@
 #include "lib/mcconfig.h"
 #include "lib/util.h"
 #include "lib/vfs/vfs.h"
+#include "lib/vfs/utilvfs.h"  // vfs_mkstemps()
 #include "lib/widget.h"
 #include "lib/charsets.h"  // get_codepage_index
 
@@ -647,6 +648,87 @@ get_file_encoding_local (const vfs_path_t *filename_vpath, char *buf, int buflen
 
 /* --------------------------------------------------------------------------------------------- */
 /**
+ * A local file to run "file" and "enca" on: the file itself if it is local, otherwise a temporary
+ * copy of its first EXT_HEAD_SIZE bytes (they look at the start only), not a copy of the whole
+ * file: a large remote file was downloaded completely before the viewer opened.
+ *
+ * @param is_temp set to TRUE if the returned file is a temporary copy to be deleted
+ * @return the local file, NULL on error
+ */
+
+#define EXT_HEAD_SIZE (1024 * 1024)
+#define EXT_HEAD_BUF  (64 * 1024)
+
+static vfs_path_t *
+ext_get_local_head (const vfs_path_t *filename_vpath, gboolean *is_temp)
+{
+    const struct vfs_class *me;
+    vfs_path_t *tmp_vpath = NULL;
+    char *buf;
+    size_t total = 0;
+    int src, dst;
+    gboolean ok = TRUE;
+
+    *is_temp = FALSE;
+
+    if (vfs_file_is_local (filename_vpath))
+        return vfs_path_clone (filename_vpath);
+
+    me = vfs_path_get_last_path_vfs (filename_vpath);
+
+    /* A file system that keeps a local copy of an open file (sh://, ftp://) reads the start only
+       with O_LINEAR; for the others (sftp://, archives) a plain read reads the start only. */
+    src = mc_open (filename_vpath,
+                   (me != NULL && (me->flags & VFSF_USETMP) != 0) ? O_RDONLY | O_LINEAR : O_RDONLY);
+    if (src == -1)
+        return NULL;
+    // the start only: in pieces, not the whole file on the way
+    (void) mc_ctl (src, VFS_CTL_RANDOM_ACCESS, NULL);
+
+    dst = vfs_mkstemps (&tmp_vpath, "mcext", vfs_path_get_last_path_str (filename_vpath));
+    if (dst == -1)
+    {
+        mc_close (src);
+        return NULL;
+    }
+
+    buf = g_malloc (EXT_HEAD_BUF);
+
+    while (total < EXT_HEAD_SIZE)
+    {
+        ssize_t n;
+
+        n = mc_read (src, buf, MIN (EXT_HEAD_BUF, EXT_HEAD_SIZE - total));
+        if (n <= 0)
+        {
+            ok = (n == 0);
+            break;
+        }
+        if (write (dst, buf, (size_t) n) != n)
+        {
+            ok = FALSE;
+            break;
+        }
+        total += (size_t) n;
+    }
+
+    g_free (buf);
+    close (dst);
+    mc_close (src);
+
+    if (!ok)
+    {
+        unlink (vfs_path_as_str (tmp_vpath));
+        vfs_path_free (tmp_vpath, TRUE);
+        return NULL;
+    }
+
+    *is_temp = TRUE;
+    return tmp_vpath;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/**
  * Invoke the "file" command on the file and match its output against PTR.
  * have_type is a flag that is set if we already have tried to determine
  * the type of that file.
@@ -669,6 +751,7 @@ regex_check_type (const vfs_path_t *filename_vpath, const char *ptr, gboolean ca
     if (!*have_type)
     {
         vfs_path_t *localfile_vpath;
+        gboolean localfile_is_temp;
 
         static char encoding_id[21];  // CSISO51INISCYRILLIC -- 20
         int got_encoding_data;
@@ -676,7 +759,7 @@ regex_check_type (const vfs_path_t *filename_vpath, const char *ptr, gboolean ca
         // Don't repeate even unsuccessful checks
         *have_type = TRUE;
 
-        localfile_vpath = mc_getlocalcopy (filename_vpath);
+        localfile_vpath = ext_get_local_head (filename_vpath, &localfile_is_temp);
         if (localfile_vpath == NULL)
         {
             mc_propagate_error (mcerror, 0, _ ("Cannot fetch a local copy of %s"),
@@ -706,7 +789,8 @@ regex_check_type (const vfs_path_t *filename_vpath, const char *ptr, gboolean ca
 
         got_data = get_file_type_local (localfile_vpath, content_string, sizeof (content_string));
 
-        mc_ungetlocalcopy (filename_vpath, localfile_vpath, FALSE);
+        if (localfile_is_temp)
+            unlink (vfs_path_as_str (localfile_vpath));
 
         if (got_data > 0)
         {

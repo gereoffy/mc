@@ -58,6 +58,9 @@ For every push to `master` the following are published:
 * **Lost connections**: when the connection broke while it was not used (the
   server or a router dropped it after hours, the computer was asleep), mc
   connects again instead of failing with "Connection reset by peer".
+* **Viewing large files (F3)**: the viewer reads the file in pieces as it is
+  shown, End jumps to the end at once, instead of downloading the whole file
+  first (a file of 17 GB...). Needs perl on the host, like the other speedups.
 * **Ctrl-C while connecting**: stops connecting, e.g. to a host that doesn't
   answer, at once and without an error message (it was ignored until ssh gave up).
 
@@ -128,6 +131,9 @@ For every push to `master` the following are published:
 * The hint bar shows no random hints.
 * ESC + Shift + digit means F11..F20 (for terminals without Shift-F keys).
 * "Ignore all" on read errors doesn't freeze the copy (upstream PR #5170).
+* F3/Enter on a remote file (sftp://, sh://, ftp://): the file type check
+  (`file`, for `mc.ext.ini`) reads only the first 1 MiB, not a local copy of
+  the whole file.
 
 ### Editor
 
