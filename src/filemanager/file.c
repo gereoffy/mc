@@ -174,6 +174,13 @@ static const char *prompt_parts[] = {
 
 /*** forward declarations (file scope functions) *************************************************/
 
+#if defined(HAVE_TESTS)
+MC_TESTABLE FileProgressStatus move_file_file (const WPanel *panel, file_op_context_t *ctx,
+                                               const char *s, const char *d);
+MC_TESTABLE FileProgressStatus process_marked_files (WPanel *panel, file_op_context_t *ctx,
+                                                     const char *dest);
+#endif
+
 /*** file scope variables ************************************************************************/
 
 /* the hard link cache */
@@ -1385,7 +1392,7 @@ try_remove_file (file_op_context_t *ctx, const vfs_path_t *vpath, FileProgressSt
  *
  * @return operation result
  */
-static FileProgressStatus
+MC_TESTABLE FileProgressStatus
 move_file_file (const WPanel *panel, file_op_context_t *ctx, const char *s, const char *d)
 {
     struct stat src_stat, dst_stat;
@@ -1422,7 +1429,11 @@ move_file_file (const WPanel *panel, file_op_context_t *ctx, const char *s, cons
         }
 
         if (return_status != FILE_RETRY)
-            goto ret;
+        {
+            // unknown size
+            progress_update_one (FALSE, ctx, 0);
+            goto ret_fast;
+        }
     }
 
     if (mc_lstat (dst_vpath, &dst_stat) == 0)
@@ -1467,7 +1478,11 @@ move_file_file (const WPanel *panel, file_op_context_t *ctx, const char *s, cons
         }
 
         if (mc_rename (src_vpath, dst_vpath) == 0)
+        {
+            // drop FILE_RETRY of a successful retry of mc_lstat()
+            return_status = FILE_CONT;
             goto ret;
+        }
     }
 #if 0
     /* Comparison to EXDEV seems not to work in nfs if you're moving from
@@ -1538,8 +1553,11 @@ ret:
     {
         // if copy_done == TRUE, progress_update_one() was called in copy_file_file()
         if (!copy_done)
-            progress_update_one (TRUE, ctx, src_stat.st_size);
-        return_status = file_progress_check_buttons (ctx);
+        {
+            progress_update_one (return_status == FILE_CONT, ctx, src_stat.st_size);
+            if (return_status == FILE_CONT)
+                return_status = file_progress_check_buttons (ctx);
+        }
     }
 ret_fast:
     vfs_path_free (src_vpath, TRUE);
@@ -2397,6 +2415,52 @@ operate_one_file (const WPanel *panel, file_op_context_t *ctx, const char *src,
 
 /* --------------------------------------------------------------------------------------------- */
 
+/**
+ * Perform the operation on every marked file of the panel.
+ * Remove the mark from each file that was processed completely (the files of a batch read are
+ * copied later by batch_copy(), which unmarks their entries).
+ *
+ * @return status of the last processed file
+ */
+MC_TESTABLE FileProgressStatus
+process_marked_files (WPanel *panel, file_op_context_t *ctx, const char *dest)
+{
+    FileProgressStatus value = FILE_CONT;
+
+    for (int i = 0; i < panel->dir.len; i++)
+    {
+        const char *source;
+        struct stat src_stat;
+
+        if (panel->dir.list[i].f.marked == 0)
+            continue;  // Skip the unmarked ones
+
+        source = panel->dir.list[i].fname->str;
+        src_stat = panel->dir.list[i].st;
+
+        value = operate_one_file (panel, ctx, source, &src_stat, dest, i);
+        if (value == FILE_ABORT)
+            break;
+
+        /* an entry with files in the batch is unmarked by batch_copy() when they have been
+           copied, and stays marked if it has not been walked through */
+        if (ctx->batch_owners != NULL
+            && g_hash_table_contains (ctx->batch_owners, GINT_TO_POINTER (i)))
+        {
+            if (value != FILE_CONT)
+                batch_owner_update (ctx, i, 0, FALSE);
+        }
+        else if (value == FILE_CONT)
+            do_file_mark (panel, i, 0);
+
+        mc_refresh ();
+    }
+
+    return value;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 #ifdef ENABLE_BACKGROUND
 static int
 end_bg_process (file_op_context_t *ctx, enum OperationMode mode)
@@ -2983,8 +3047,6 @@ open_dest:
                 // dst_write
                 while ((n_written = mc_write (dest_desc, t, (size_t) n_read)) < n_read)
                 {
-                    gboolean write_errno_nospace;
-
                     if (n_written > 0)
                     {
                         n_read -= n_written;
@@ -2992,26 +3054,17 @@ open_dest:
                         continue;
                     }
 
-                    write_errno_nospace = (n_written < 0 && errno == ENOSPC);
-
                     if (ctx->ignore_all)
                         return_status = FILE_IGNORE_ALL;
                     else
+                    {
                         return_status =
                             file_error (ctx, TRUE, _ ("Cannot write target file\n%s"), dst_path);
+                        if (return_status == FILE_IGNORE_ALL)
+                            ctx->ignore_all = TRUE;
+                    }
 
-                    if (return_status == FILE_IGNORE)
-                    {
-                        if (write_errno_nospace)
-                            goto ret;
-                        break;
-                    }
-                    if (return_status == FILE_IGNORE_ALL)
-                    {
-                        ctx->ignore_all = TRUE;
-                        if (write_errno_nospace)
-                            goto ret;
-                    }
+                    // the data that was not written is lost: the target file is incomplete
                     if (return_status != FILE_RETRY)
                         goto ret;
                 }
@@ -3814,7 +3867,6 @@ panel_operate (void *source_panel, FileOperation operation, gboolean force_singl
     vfs_path_t *save_cwd = NULL, *save_dest = NULL;
     struct stat src_stat;
     gboolean ret_val = TRUE;
-    int i;
     FileProgressStatus value;
     file_op_context_t *ctx;
     filegui_dialog_type_t dialog_type = FILEGUI_DIALOG_ONE_ITEM;
@@ -3972,34 +4024,7 @@ panel_operate (void *source_panel, FileOperation operation, gboolean force_singl
         value =
             panel_operate_init_totals (panel, NULL, NULL, ctx, file_op_compute_totals, dialog_type);
         if (value == FILE_CONT)
-            // Loop for every file, perform the actual copy operation
-            for (i = 0; i < panel->dir.len; i++)
-            {
-                const char *source2;
-
-                if (panel->dir.list[i].f.marked == 0)
-                    continue;  // Skip the unmarked ones
-
-                source2 = panel->dir.list[i].fname->str;
-                src_stat = panel->dir.list[i].st;
-
-                value = operate_one_file (panel, ctx, source2, &src_stat, dest, i);
-                if (value == FILE_ABORT)
-                    break;
-
-                /* an entry with files in the batch is unmarked by batch_copy() when they have been
-                   copied, and stays marked if it has not been walked through */
-                if (ctx->batch_owners != NULL
-                    && g_hash_table_contains (ctx->batch_owners, GINT_TO_POINTER (i)))
-                {
-                    if (value != FILE_CONT)
-                        batch_owner_update (ctx, i, 0, FALSE);
-                }
-                else if (value == FILE_CONT)
-                    do_file_mark (panel, i, 0);
-
-                mc_refresh ();
-            }  // Loop for every file
+            value = process_marked_files (panel, ctx, dest);
 
         value = batch_copy (ctx, panel, value);
     }  // Many entries
