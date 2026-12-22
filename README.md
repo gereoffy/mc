@@ -13,7 +13,7 @@ For every push to `master` the following are published:
 * a source archive, which builds with `./configure && make` (no autotools needed):
   [mc-latest.tar.gz](https://github.com/gereoffy/mc/releases/latest/download/mc-latest.tar.gz);
 * a package for Ubuntu 22.04 (amd64), with sftp and the archive file system
-  (libarchive 3.8.11 with 7-Zip AES built in), which replaces the `mc` and
+  (libarchive 3.8.12 with 7-Zip AES built in), which replaces the `mc` and
   `mc-data` packages of Ubuntu:
   [mc-latest-ubuntu22.04-amd64.deb](https://github.com/gereoffy/mc/releases/latest/download/mc-latest-ubuntu22.04-amd64.deb).
   Install it with `sudo apt install ./mc-latest-ubuntu22.04-amd64.deb`; apt
