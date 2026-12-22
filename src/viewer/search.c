@@ -123,20 +123,6 @@ mcview_search_status_update_cb (status_msg_t *sm)
 
 /* --------------------------------------------------------------------------------------------- */
 
-static inline off_t
-mcview_calculate_start_of_previous_line (WView *view, const off_t current_pos)
-{
-    const off_t bol = mcview_bol (view, current_pos, 0);
-
-    // Are we in the 1st line?
-    if (bol == 0)
-        return (-1);
-
-    return mcview_bol (view, bol - 1, 0);
-}
-
-/* --------------------------------------------------------------------------------------------- */
-
 static void
 mcview_search_update_steps (WView *view)
 {
@@ -547,6 +533,68 @@ mcview_fast_search_backwards (mcview_search_status_msg_t *ssm, off_t search_star
 
 /* --------------------------------------------------------------------------------------------- */
 
+/**
+ * Search the line from @bol to @eol (after its newline) for a match that starts from @from to
+ * @limit: the first one, or with @last the last one. The search reads one line at a time anyway
+ * (a match doesn't go on in the next line).
+ */
+
+static gboolean
+mcview_find_in_line (mcview_search_status_msg_t *ssm, off_t bol, off_t eol, off_t from,
+                     off_t limit, gboolean last, gsize *len)
+{
+    WView *view = ssm->view;
+    const gboolean line_begin = (view->search_line_type & MC_SEARCH_LINE_BEGIN) != 0;
+    gboolean found = FALSE;
+    off_t found_offset = 0;
+    gsize found_len = 0;
+
+    // a match at the beginning of the line only
+    if (line_begin && from > bol)
+        return FALSE;
+
+    while (from < eol && from <= limit)
+    {
+        gsize match_len = 0;
+        off_t offset;
+
+        view->search_nroff_seq->index = from;
+        mcview_nroff_seq_info (view->search_nroff_seq);
+
+        if (!mc_search_run (view->search, (void *) ssm, from, eol - 1, &match_len))
+        {
+            if (view->search->error != MC_SEARCH_E_NOTFOUND)
+                return FALSE;  // an error, or the user stopped the search
+            break;
+        }
+
+        offset = view->search->normal_offset;
+        if (offset > limit)
+            break;
+
+        found = TRUE;
+        found_offset = offset;
+        found_len = match_len;
+
+        if (!last || line_begin)
+            break;
+        from = offset + 1;
+    }
+
+    if (found)
+    {
+        view->search->normal_offset = found_offset;
+        *len = found_len;
+        mc_search_set_error (view->search, MC_SEARCH_E_OK, NULL);
+    }
+    else
+        mc_search_set_error (view->search, MC_SEARCH_E_NOTFOUND, "%s", _ (STR_E_NOTFOUND));
+
+    return found;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static gboolean
 mcview_find (mcview_search_status_msg_t *ssm, off_t search_start, off_t search_end, gsize *len)
 {
@@ -589,43 +637,26 @@ mcview_find (mcview_search_status_msg_t *ssm, off_t search_start, off_t search_e
 
     if (mcview_search_options.backwards)
     {
-        search_end = mcview_get_filesize (view);
+        /* Line by line backwards: the last match in each line that starts at search_start or
+           before it (searching from each offset to the end of the data took a time growing with
+           the square of the distance to the match, without showing the progress). */
+        off_t bol = mcview_bol (view, search_start, 0);
 
-        if ((view->search_line_type & MC_SEARCH_LINE_BEGIN) != 0)
-            search_start = mcview_bol (view, search_start, 0);
-
-        while (search_start >= 0)
+        while (TRUE)
         {
-            gboolean ok;
-
-            view->search_nroff_seq->index = search_start;
-            mcview_nroff_seq_info (view->search_nroff_seq);
-
-            if (search_end > search_start + (off_t) view->search->original.str->len
-                && mc_search_is_fixed_search_str (view->search))
-                search_end = search_start + view->search->original.str->len;
-
-            ok = mc_search_run (view->search, (void *) ssm, search_start, search_end, len);
-            if (ok && view->search->normal_offset == search_start)
+            if (mcview_find_in_line (ssm, bol, mcview_eol (view, bol), bol, search_start, TRUE,
+                                     len))
             {
                 if (view->mode_flags.nroff)
                     view->search->normal_offset++;
                 return TRUE;
             }
 
-            /* We abort the search in case of a pattern error, or if the user aborts
-               the search. In other words: in all cases except "string not found". */
-            if (!ok && view->search->error != MC_SEARCH_E_NOTFOUND)
+            if (view->search->error != MC_SEARCH_E_NOTFOUND || bol == 0)
                 return FALSE;
 
-            if ((view->search_line_type & MC_SEARCH_LINE_BEGIN) != 0)
-                search_start = mcview_calculate_start_of_previous_line (view, search_start);
-            else
-                search_start--;
+            bol = mcview_bol (view, bol - 1, 0);
         }
-
-        mc_search_set_error (view->search, MC_SEARCH_E_NOTFOUND, "%s", _ (STR_E_NOTFOUND));
-        return FALSE;
     }
 
     if ((view->search_line_type & MC_SEARCH_LINE_BEGIN) != 0 && search_start != 0)
@@ -638,41 +669,65 @@ mcview_find (mcview_search_status_msg_t *ssm, off_t search_start, off_t search_e
 }
 
 /* --------------------------------------------------------------------------------------------- */
-/** mcview_find(), but skip the matches in the lines hidden by the filter. */
+/** mcview_find(), but with the filter on in the lines shown only. */
 
 static gboolean
 mcview_find_shown (mcview_search_status_msg_t *ssm, off_t search_start, off_t search_end,
                    gsize *len)
 {
     WView *view = ssm->view;
+    off_t bol;
+    guint i;
 
-    while (mcview_find (ssm, search_start, search_end, len))
+    if (!mcview_filter_on (view))
+        return mcview_find (ssm, search_start, search_end, len);
+
+    view->search_numNeedSkipChar = 0;
+    search_cb_char_curr_index = -1;
+    ssm->searched_end = search_end;
+
+    // the first line shown from the line of search_start
+    bol = mcview_bol (view, search_start, 0);
+    i = mcview_filter_find (view, bol);
+
+    if (mcview_search_options.backwards)
     {
-        const off_t found = view->search->normal_offset;
+        // that line if it is shown, and the lines shown before it
+        if (i < view->filter_lines->len && mcview_filter_line (view, i) == bol)
+            i++;
 
-        if (!mcview_filter_hides (view, found))
-            return TRUE;
-
-        // go on in the next (or previous) line
-        if (mcview_search_options.backwards)
+        while (i > 0)
         {
-            const off_t bol = mcview_bol (view, found, 0);
-
-            if (bol == 0)
-                break;
-            search_start = bol - 1;
-        }
-        else
-        {
-            search_start = mcview_eol (view, found);
-            if (search_start >= search_end)
-                break;
+            bol = mcview_filter_line (view, --i);
+            if (mcview_find_in_line (ssm, bol, mcview_eol (view, bol), bol, search_start, TRUE,
+                                     len))
+            {
+                if (view->mode_flags.nroff)
+                    view->search->normal_offset++;
+                return TRUE;
+            }
+            if (view->search->error != MC_SEARCH_E_NOTFOUND)
+                return FALSE;
         }
     }
+    else
+        for (;; i++)
+        {
+            if (i >= view->filter_lines->len && mcview_filter_count (view, i + 1) <= i)
+                break;  // no more lines shown
 
-    if (view->search->error == MC_SEARCH_E_OK)
-        mc_search_set_error (view->search, MC_SEARCH_E_NOTFOUND, "%s", _ (STR_E_NOTFOUND));
+            bol = mcview_filter_line (view, i);
+            if (bol >= search_end)
+                break;
 
+            if (mcview_find_in_line (ssm, bol, mcview_eol (view, bol), MAX (bol, search_start),
+                                     search_end, FALSE, len))
+                return TRUE;
+            if (view->search->error != MC_SEARCH_E_NOTFOUND)
+                return FALSE;
+        }
+
+    mc_search_set_error (view->search, MC_SEARCH_E_NOTFOUND, "%s", _ (STR_E_NOTFOUND));
     return FALSE;
 }
 
