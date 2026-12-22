@@ -334,9 +334,21 @@ mcview_load (WView *view, const char *command, const char *file, int start_line,
         char tmp[BUF_MEDIUM];
         struct stat st;
 
+        const struct vfs_class *vclass;
+
         // Open the file
         vpath = vfs_path_from_str (file);
-        fd = mc_open (vpath, O_RDONLY | O_NONBLOCK);
+        vclass = vfs_path_get_last_path_vfs (vpath);
+        /* a shell link file is read as it is shown, not downloaded first (a file of 17 GB...):
+           a linear read, moved by lseek() */
+        if (vclass != NULL && vclass->name != NULL && strcmp (vclass->name, "shell") == 0)
+        {
+            fd = mc_open (vpath, O_RDONLY | O_LINEAR);
+            if (fd != -1)
+                (void) mc_ctl (fd, VFS_CTL_RANDOM_ACCESS, NULL);
+        }
+        else
+            fd = mc_open (vpath, O_RDONLY | O_NONBLOCK);
         if (fd == -1)
         {
             mcview_close_datasource (view);

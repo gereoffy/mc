@@ -129,6 +129,15 @@ int shell_directory_timeout = 900;
 // progress less often on a slow one)
 #define SHELL_STREAM_SIZE (4 * 1024 * 1024)
 
+/* A file read at random places (VFS_CTL_RANDOM_ACCESS: the viewer) is read in pieces (one get
+   command each), so the read can be stopped or moved elsewhere (lseek) without reading the rest of
+   the file: the first piece is small, the next ones are twice as large, up to SHELL_CHUNK_MAX. */
+#define SHELL_CHUNK_MIN (64 * 1024)
+#define SHELL_CHUNK_MAX (1024 * 1024)
+/* when a read stops, the rest of the file (or piece) is read and thrown away up to this size, above
+   it the connection is closed (and opened again by the next command) */
+#define SHELL_DRAIN_MAX SHELL_CHUNK_MAX
+
 /* the files of a batch read with one getmany command: at most this many, with names of at most
    this length in all (the arguments of the perl run on the host), and at most this much data
    unless a single file is bigger (all of it is read on, unwanted, when the copy is aborted) */
@@ -164,6 +173,7 @@ typedef struct
     GString *scr_env;
     pid_t pid;  // the ssh (or rsh) process
     int linear_files;  // the files opened for a linear read: they use the connection
+    vfs_file_handler_t *reading;  // the file whose piece is on the way now (not a batch)
 
     // a batch read (see shell_batch()): the files sent by getmany are still to be read
     int batch_left;
@@ -188,6 +198,13 @@ typedef struct
     gboolean stream_error;
 
     gboolean linear;  // counted in linear_files of the super
+
+    // read by a get command (not a batch): the data on the way is at offset, total bytes long
+    gboolean chunked;
+    gboolean random;  // VFS_CTL_RANDOM_ACCESS: read in pieces
+    off_t offset;
+    off_t chunk;    // the size of the next piece
+    gboolean more;  // the file may go on after this piece
 } shell_file_handler_t;
 
 /*** forward declarations (file scope functions) *************************************************/
@@ -324,6 +341,9 @@ shell_get_reply (struct vfs_class *me, int sock, char *string_buf, int string_le
 
 /* --------------------------------------------------------------------------------------------- */
 
+static void shell_linear_abort (struct vfs_class *me, vfs_file_handler_t *fh);
+static gboolean shell_reconnect (struct vfs_class *me, struct vfs_s_super *super);
+
 static int
 shell_command (struct vfs_class *me, struct vfs_s_super *super, int wait_reply, const char *cmd,
                size_t cmd_len)
@@ -335,6 +355,23 @@ shell_command (struct vfs_class *me, struct vfs_s_super *super, int wait_reply, 
     if (SHELL_SUPER (super)->batch_left > 0)
     {
         me->verrno = EBUSY;
+        return TRANSIENT;
+    }
+
+    /* a piece of a file being read is on the way: stop it, the next read of that file asks for
+       its data again (from the position reached) */
+    if (SHELL_SUPER (super)->reading != NULL)
+    {
+        vfs_file_handler_t *fh = SHELL_SUPER (super)->reading;
+
+        shell_linear_abort (me, fh);
+        fh->linear = LS_LINEAR_PREOPEN;
+    }
+
+    // the connection was closed to stop a read: connect again
+    if (SHELL_SUPER (super)->sockw == -1 && super->root != NULL && !shell_reconnect (me, super))
+    {
+        me->verrno = ECONNRESET;
         return TRANSIENT;
     }
 
@@ -372,6 +409,13 @@ shell_command_va (struct vfs_class *me, struct vfs_s_super *super, int wait_repl
 {
     int r;
     GString *command;
+
+    if (SHELL_SUPER (super)->scr_env == NULL)
+    {
+        // no connection
+        me->verrno = ECONNRESET;
+        return TRANSIENT;
+    }
 
     command = mc_g_string_dup (SHELL_SUPER (super)->scr_env);
     g_string_append_vprintf (command, vars, ap);
@@ -806,8 +850,10 @@ shell_connection_lost (struct vfs_s_super *super)
 /* Open a new ssh connection for a superblock whose connection was lost, keep the cached
  * directories */
 
-static gboolean
-shell_reconnect (struct vfs_class *me, struct vfs_s_super *super)
+/* Close the connection without a word: the next command connects again */
+
+static void
+shell_disconnect (struct vfs_s_super *super)
 {
     shell_super_t *shell_super = SHELL_SUPER (super);
 
@@ -821,6 +867,23 @@ shell_reconnect (struct vfs_class *me, struct vfs_s_super *super)
         close (shell_super->sockr);
         shell_super->sockr = -1;
     }
+    if (shell_super->pid > 0)
+    {
+        kill (shell_super->pid, SIGTERM);
+        (void) waitpid (shell_super->pid, NULL, 0);
+        shell_super->pid = 0;
+    }
+    shell_super->reading = NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+shell_reconnect (struct vfs_class *me, struct vfs_s_super *super)
+{
+    shell_super_t *shell_super = SHELL_SUPER (super);
+
+    shell_disconnect (super);
     if (shell_super->scr_env != NULL)
     {
         g_string_free (shell_super->scr_env, TRUE);
@@ -832,7 +895,12 @@ shell_reconnect (struct vfs_class *me, struct vfs_s_super *super)
     vfs_print_message (_ ("shell: Connection lost, reconnecting to %s..."),
                        super->path_element->host);
 
-    return (shell_connect (me, super) == 0);
+    if (shell_connect (me, super) == 0)
+        return TRUE;
+
+    // not a half open connection: the next command tries again
+    shell_disconnect (super);
+    return FALSE;
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -863,7 +931,7 @@ shell_archive_same (const vfs_path_element_t *vpath_element, struct vfs_s_super 
     /* the connection of an unused superblock may have been lost long ago: reconnect. If it
      * fails, the next command reports the error, and the next use tries again. */
     if (result == 1 && super->fd_usage <= 0 && SHELL_SUPER (super)->batch_left == 0
-        && shell_connection_lost (super))
+        && SHELL_SUPER (super)->reading == NULL && shell_connection_lost (super))
         (void) shell_reconnect (super->me, super);
 
     return result;
@@ -1465,18 +1533,20 @@ shell_batch_skip (struct vfs_class *me, struct vfs_s_super *super)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* Ask for the piece of the file at offset */
+
 static int
-shell_linear_start (struct vfs_class *me, vfs_file_handler_t *fh, off_t offset)
+shell_linear_chunk (struct vfs_class *me, vfs_file_handler_t *fh, off_t offset)
 {
     shell_file_handler_t *shell = SHELL_FILE_HANDLER (fh);
     struct vfs_s_super *super = VFS_FILE_HANDLER_SUPER (fh);
     char *name;
     char *quoted_name;
+    int reply;
 
-    shell->append = FALSE;
-
-    if (SHELL_SUPER (super)->batch_left > 0)
-        return shell_batch_start (me, fh, offset);
+    // the connection was closed to stop a read
+    if (SHELL_SUPER (super)->sockw == -1 && !shell_reconnect (me, super))
+        ERRNOR (ECONNRESET, 0);
 
     name = vfs_s_fullpath (me, fh->ino);
     if (name == NULL)
@@ -1484,34 +1554,52 @@ shell_linear_start (struct vfs_class *me, vfs_file_handler_t *fh, off_t offset)
     quoted_name = str_shell_escape (name);
     g_free (name);
 
-    /*
-     * Check whether the remote file is readable by using 'dd' to copy
-     * a single byte from the remote file to /dev/null. If 'dd' completes
-     * with exit status of 0 use 'cat' to send the file contents to the
-     * standard output (i.e. over the network).
-     */
-
-    offset = shell_command_v (me, super, WANT_STRING, SHELL_SUPER (super)->scr_get,
-                              "SHELL_FILENAME=%s SHELL_START_OFFSET=%" PRIuMAX ";\n", quoted_name,
-                              (uintmax_t) offset);
+    /* SHELL_LENGTH: a piece only (0: the rest of the file); a get script that doesn't know it sends
+       the rest of the file */
+    reply = shell_command_v (me, super, WANT_STRING, SHELL_SUPER (super)->scr_get,
+                             "SHELL_FILENAME=%s SHELL_START_OFFSET=%" PRIuMAX
+                             " SHELL_LENGTH=%" PRIuMAX ";\n",
+                             quoted_name, (uintmax_t) offset,
+                             (uintmax_t) (shell->random ? shell->chunk : 0));
     g_free (quoted_name);
 
-    if (offset != PRELIM)
+    if (reply != PRELIM)
         ERRNOR (E_REMOTE, 0);
     fh->linear = LS_LINEAR_OPEN;
+    shell->chunked = TRUE;
+    shell->offset = offset;
     shell->got = 0;
     errno = 0;
-#if SIZEOF_OFF_T == SIZEOF_LONG
-    shell->total = (off_t) strtol (reply_str, NULL, 10);
-#else
     shell->total = (off_t) g_ascii_strtoll (reply_str, NULL, 10);
-#endif
-    if (errno != 0)
+    if (errno != 0 || shell->total < 0)
         ERRNOR (E_REMOTE, 0);
+
+    // a full piece: there may be more
+    shell->more = shell->random && shell->total == shell->chunk;
+    shell->chunk = MIN (shell->chunk * 2, SHELL_CHUNK_MAX);
+    SHELL_SUPER (super)->reading = fh;
     return 1;
 }
 
 /* --------------------------------------------------------------------------------------------- */
+
+static int
+shell_linear_start (struct vfs_class *me, vfs_file_handler_t *fh, off_t offset)
+{
+    shell_file_handler_t *shell = SHELL_FILE_HANDLER (fh);
+    struct vfs_s_super *super = VFS_FILE_HANDLER_SUPER (fh);
+
+    shell->append = FALSE;
+
+    if (SHELL_SUPER (super)->batch_left > 0)
+        return shell_batch_start (me, fh, offset);
+
+    shell->chunk = SHELL_CHUNK_MIN;
+    return shell_linear_chunk (me, fh, offset);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/* Stop reading the piece on the way: read the rest of it, or close the connection if it is large */
 
 static void
 shell_linear_abort (struct vfs_class *me, vfs_file_handler_t *fh)
@@ -1521,6 +1609,16 @@ shell_linear_abort (struct vfs_class *me, vfs_file_handler_t *fh)
     char buffer[BUF_8K];
     ssize_t n;
 
+    if (SHELL_SUPER (super)->reading == fh)
+        SHELL_SUPER (super)->reading = NULL;
+
+    if (shell->chunked && shell->total - shell->got > SHELL_DRAIN_MAX)
+    {
+        shell_disconnect (super);
+        shell->got = shell->total;
+        return;
+    }
+
     vfs_print_message ("%s", _ ("Aborting transfer..."));
 
     do
@@ -1529,8 +1627,13 @@ shell_linear_abort (struct vfs_class *me, vfs_file_handler_t *fh)
         if (n != 0)
         {
             n = read (SHELL_SUPER (super)->sockr, buffer, n);
-            if (n < 0)
+            if (n <= 0)
+            {
+                // the connection is broken
+                shell_disconnect (super);
+                shell->got = shell->total;
                 return;
+            }
             shell->got += n;
         }
     }
@@ -1551,9 +1654,37 @@ shell_linear_read (struct vfs_class *me, vfs_file_handler_t *fh, void *buf, size
     struct vfs_s_super *super = VFS_FILE_HANDLER_SUPER (fh);
     ssize_t n = 0;
 
+    if (len == 0)
+        return 0;
+
+    while (shell->got == shell->total)
+    {
+        // the piece has been read: its reply, then the next piece
+        if (!shell->chunked || SHELL_SUPER (super)->reading == fh)
+        {
+            SHELL_SUPER (super)->reading = NULL;
+            if (shell_get_reply (me, SHELL_SUPER (super)->sockr, NULL, 0) != COMPLETE)
+            {
+                shell->more = FALSE;
+                ERRNOR (E_REMOTE, -1);
+            }
+        }
+        if (!shell->chunked || !shell->more)
+        {
+            shell->chunked = TRUE;  // the reply has been read
+            shell->more = FALSE;
+            return 0;
+        }
+        if (shell_linear_chunk (me, fh, shell->offset + shell->total) == 0)
+        {
+            shell->more = FALSE;
+            return -1;
+        }
+    }
+
     len = MIN ((size_t) (shell->total - shell->got), len);
     tty_disable_interrupt_key ();
-    while (len != 0 && ((n = read (SHELL_SUPER (super)->sockr, buf, len)) < 0))
+    while ((n = read (SHELL_SUPER (super)->sockr, buf, len)) < 0)
     {
         if ((errno == EINTR) && !tty_got_interrupt ())
             continue;
@@ -1562,12 +1693,15 @@ shell_linear_read (struct vfs_class *me, vfs_file_handler_t *fh, void *buf, size
     tty_enable_interrupt_key ();
 
     if (n > 0)
+    {
         shell->got += n;
-    else if (n < 0)
-        shell_linear_abort (me, fh);
-    else if (shell_get_reply (me, SHELL_SUPER (super)->sockr, NULL, 0) != COMPLETE)
-        ERRNOR (E_REMOTE, -1);
-    ERRNOR (errno, n);
+        return n;
+    }
+
+    // the connection is broken
+    shell_linear_abort (me, fh);
+    shell->more = FALSE;
+    ERRNOR (n < 0 ? errno : ECONNRESET, -1);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -1579,6 +1713,13 @@ shell_linear_close (struct vfs_class *me, vfs_file_handler_t *fh)
 
     if (shell->total != shell->got)
         shell_linear_abort (me, fh);
+    else if (shell->chunked && VFS_FILE_HANDLER_SUPER (fh)->me != NULL
+             && SHELL_SUPER (VFS_FILE_HANDLER_SUPER (fh))->reading == fh)
+    {
+        // the piece has been read, its reply not yet
+        SHELL_SUPER (VFS_FILE_HANDLER_SUPER (fh))->reading = NULL;
+        (void) shell_get_reply (me, SHELL_SUPER (VFS_FILE_HANDLER_SUPER (fh))->sockr, NULL, 0);
+    }
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -1587,8 +1728,12 @@ static int
 shell_ctl (void *fh, int ctlop, void *arg)
 {
     (void) arg;
-    (void) fh;
-    (void) ctlop;
+
+    if (ctlop == VFS_CTL_RANDOM_ACCESS)
+    {
+        SHELL_FILE_HANDLER (fh)->random = TRUE;
+        return 1;
+    }
 
     return 0;
 
