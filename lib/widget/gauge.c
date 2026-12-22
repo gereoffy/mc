@@ -142,8 +142,8 @@ gauge_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *dat
                 if (eighths != 0)
                 {
                     // the left part of the cell (U+258F: 1/8 .. U+2589: 7/8) in the bar color
-                    tty_setcolor (tty_color_pair_of_backgrounds (CORE_GAUGE_COLOR,
-                                                                 colors[DLG_COLOR_NORMAL]));
+                    tty_setcolor (
+                        tty_color_pair_of_backgrounds (CORE_GAUGE_COLOR, colors[DLG_COLOR_NORMAL]));
                     tty_print_anychar (0x2590 - eighths);
                 }
                 tty_setcolor (colors[DLG_COLOR_NORMAL]);
@@ -157,8 +157,8 @@ gauge_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *dat
                 if (eighths != 0)
                 {
                     // the right part of the cell in the bar color: the left part is the background
-                    tty_setcolor (tty_color_pair_of_backgrounds (colors[DLG_COLOR_NORMAL],
-                                                                 CORE_GAUGE_COLOR));
+                    tty_setcolor (
+                        tty_color_pair_of_backgrounds (colors[DLG_COLOR_NORMAL], CORE_GAUGE_COLOR));
                     tty_print_anychar (0x2590 - (8 - eighths));
                 }
                 tty_setcolor (CORE_GAUGE_COLOR);
