@@ -60,7 +60,10 @@ For every push to `master` the following are published:
   connects again instead of failing with "Connection reset by peer".
 * **Viewing large files (F3)**: the viewer reads the file in pieces as it is
   shown, End jumps to the end at once, instead of downloading the whole file
-  first (a file of 17 GB...). Needs perl on the host, like the other speedups.
+  first (a file of 17 GB...). The pieces read are kept in memory (up to 4 MB),
+  so paging back and forth doesn't ask the host again, and the start read by
+  the file type check is not read twice. Needs perl on the host, like the other
+  speedups.
 * **Ctrl-C while connecting**: stops connecting, e.g. to a host that doesn't
   answer, at once and without an error message (it was ignored until ssh gave up).
 
