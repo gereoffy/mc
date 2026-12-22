@@ -1,4 +1,4 @@
-7-Zip AES-256 decryption for libarchive 3.8.11: the library part of
+7-Zip AES-256 decryption for libarchive 3.8.12: the library part of
 https://github.com/libarchive/libarchive/pull/3388 (not merged yet).
 Applied by .github/scripts/build-deb.sh with patch -p1.
 
