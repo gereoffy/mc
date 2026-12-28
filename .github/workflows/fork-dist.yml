@@ -83,8 +83,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-26.04]
-    runs-on: ${{ matrix.os }}
+        release: ['22.04', '26.04']
+    # in a container of the plain release: the packages of the ubuntu-26.04 runner image are
+    # the amd64v3 variant, and a binary linked with them needs an x86-64-v3 CPU
+    runs-on: ubuntu-latest
     timeout-minutes: 30
 
     permissions:
@@ -102,12 +104,15 @@ jobs:
           path: dist
 
       - name: Build package
-        run: sh .github/scripts/build-deb.sh "dist/mc-${VERSION}.tar.gz" out "${{ runner.temp }}/deb"
+        run: |
+          docker run --rm -v "$PWD:/w" -w /w "ubuntu:${{ matrix.release }}" \
+              sh .github/scripts/build-deb.sh "dist/mc-${VERSION}.tar.gz" out /tmp/deb
+          sudo chown -R "$(id -u):$(id -g)" out
 
       - name: Name the package
         run: |
           deb=$(ls out/*.deb)
-          latest="mc-latest-$(echo "${{ matrix.os }}" | tr -d -)-amd64.deb"
+          latest="mc-latest-ubuntu${{ matrix.release }}-amd64.deb"
           cp "$deb" "out/$latest"
           echo "DEB=$deb" >> "$GITHUB_ENV"
           echo "LATEST=out/$latest" >> "$GITHUB_ENV"
@@ -115,7 +120,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: github.ref != 'refs/heads/master'
         with:
-          name: deb-${{ matrix.os }}
+          name: deb-ubuntu${{ matrix.release }}
           path: ${{ env.DEB }}
           retention-days: 7
 
