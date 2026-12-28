@@ -80,8 +80,10 @@ TERM=dumb "$workdir/root/usr/bin/mc" -V | grep -q archivefs
 TERM=dumb "$workdir/root/usr/bin/mc" -V | grep -q sftpfs
 
 echo "=== package"
-# 4.8.33-969-20261122 -> 3:4.8.33+fork969.20261122: above the 3:4.8.x of the distribution
-debversion="3:$(echo "$version" | sed 's/-/+fork/; s/-/./g')"
+# 4.8.33-969-20261122 on Ubuntu 26.04 -> 3:4.8.33+fork969.20261122+ubuntu26.04: above the 3:4.8.x
+# of the distribution, and the packages of different releases have different names
+. /etc/os-release
+debversion="3:$(echo "$version" | sed 's/-/+fork/; s/-/./g')+$ID$VERSION_ID"
 arch=$(dpkg --print-architecture)
 deb="mc_$(echo "$debversion" | sed 's/^[0-9]*://')_$arch.deb"
 
@@ -108,8 +110,8 @@ depends=$(cd "$workdir" && dpkg-shlibdeps -O -e root/usr/bin/mc -e root/usr/lib/
     echo "Description: Midnight Commander - a powerful file manager (gereoffy's fork)"
     echo " GNU Midnight Commander is a text-mode full-screen file manager."
     echo " ."
-    echo " This build of https://github.com/gereoffy/mc ($version) adds an archive"
-    echo " file system based on a built-in libarchive $LIBARCHIVE_VERSION (7z, rar,"
+    echo " This build of https://github.com/gereoffy/mc ($version, for $PRETTY_NAME) adds an"
+    echo " archive file system based on a built-in libarchive $LIBARCHIVE_VERSION (7z, rar,"
     echo " zip with passwords, compressed tar without temporary files), fast copying"
     echo " of many files over the shell link, and the other changes listed in its"
     echo " README.md. It replaces the mc and mc-data packages of the distribution."
