@@ -54,6 +54,13 @@ tar xzf libarchive.tar.gz
     make install
 )
 la_pc="$workdir/libarchive/lib/pkgconfig"
+# the static libarchive with the libraries it uses, these linked dynamically: "pkg-config --static"
+# would ask for the private libraries of those too, e.g. libjitterentropy.a of libcrypto on 26.04
+la_requires=$(PKG_CONFIG_PATH=$la_pc pkg-config --print-requires-private libarchive | awk '{print $1}')
+la_libs="$(PKG_CONFIG_PATH=$la_pc pkg-config --libs libarchive) \
+    $(sed -n 's/^Libs.private: *//p' "$la_pc/libarchive.pc")"
+[ -z "$la_requires" ] || la_libs="$la_libs $(pkg-config --libs $la_requires)"
+echo "libarchive: $la_libs"
 
 echo "=== mc"
 tar xzf "$tarball"
@@ -66,7 +73,7 @@ version=$(sed -n 's/^#define MC_CURRENT_VERSION "\(.*\)"$/\1/p' "$srcdir/mc-vers
         --enable-vfs-sftp --enable-vfs-archive --disable-vfs-btrfs \
         --without-gpm-mouse --disable-ext2fs-attr --disable-tests \
         LIBARCHIVE_CFLAGS="-I$workdir/libarchive/include" \
-        LIBARCHIVE_LIBS="$(PKG_CONFIG_PATH=$la_pc pkg-config --static --libs libarchive)"
+        LIBARCHIVE_LIBS="$la_libs"
     make -j"$jobs"
     make install-strip DESTDIR="$workdir/root"
 )
