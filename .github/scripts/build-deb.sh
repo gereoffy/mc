@@ -77,6 +77,11 @@ if ldd "$workdir/root/usr/bin/mc" | grep -q libarchive; then
     exit 1
 fi
 TERM=dumb "$workdir/root/usr/bin/mc" -V | grep -q archivefs
+# nor a newer CPU than the distribution (e.g. if linked with the amd64v3 variant of libc6-dev)
+if readelf -n "$workdir/root/usr/bin/mc" | grep 'x86 ISA needed' | grep -q 'v[234]'; then
+    readelf -n "$workdir/root/usr/bin/mc" | grep 'x86 ISA needed' >&2
+    exit 1
+fi
 TERM=dumb "$workdir/root/usr/bin/mc" -V | grep -q sftpfs
 
 echo "=== package"
