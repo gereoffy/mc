@@ -2,14 +2,17 @@ name: fork-dist
 
 # Build a distribution archive (with the generated configure script, so it
 # needs no autotools) for every push to master, and publish it as a release,
-# with an Ubuntu 22.04 package built from it. The latest ones are always at:
+# with Ubuntu 22.04 and 26.04 packages built from it. The latest ones are always at:
 # https://github.com/gereoffy/mc/releases/latest/download/mc-latest.tar.gz
 # https://github.com/gereoffy/mc/releases/latest/download/mc-latest-ubuntu22.04-amd64.deb
+# https://github.com/gereoffy/mc/releases/latest/download/mc-latest-ubuntu26.04-amd64.deb
+# A push to a ci-* branch builds the same, but only as workflow artifacts, without a release.
 
 on:
   push:
     branches:
       - master
+      - 'ci-*'
   workflow_dispatch:
 
 concurrency:
@@ -63,20 +66,25 @@ jobs:
 
       # "gh release create" makes a lightweight tag, which "git describe" ignores
       - name: Publish release
+        if: github.ref == 'refs/heads/master'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "dist-${VERSION}" \
               --target "${GITHUB_SHA}" \
               --title "mc ${VERSION}" \
-              --notes "Built from ${GITHUB_SHA}. Build with: ./configure && make. Ubuntu 22.04: sudo apt install ./mc-latest-ubuntu22.04-amd64.deb" \
+              --notes "Built from ${GITHUB_SHA}. Build with: ./configure && make. Ubuntu: sudo apt install ./mc-latest-ubuntu22.04-amd64.deb (or ubuntu26.04)" \
               --latest \
               "mc-${VERSION}.tar.gz" mc-latest.tar.gz
 
   # the package is built from the distribution archive, so that is tested too
   deb:
     needs: dist
-    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
 
     permissions:
@@ -96,11 +104,24 @@ jobs:
       - name: Build package
         run: sh .github/scripts/build-deb.sh "dist/mc-${VERSION}.tar.gz" out "${{ runner.temp }}/deb"
 
+      - name: Name the package
+        run: |
+          deb=$(ls out/*.deb)
+          latest="mc-latest-$(echo "${{ matrix.os }}" | tr -d -)-amd64.deb"
+          cp "$deb" "out/$latest"
+          echo "DEB=$deb" >> "$GITHUB_ENV"
+          echo "LATEST=out/$latest" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        if: github.ref != 'refs/heads/master'
+        with:
+          name: deb-${{ matrix.os }}
+          path: ${{ env.DEB }}
+          retention-days: 7
+
       - name: Add to the release
+        if: github.ref == 'refs/heads/master'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          deb=$(ls out/*.deb)
-          cp "$deb" out/mc-latest-ubuntu22.04-amd64.deb
-          gh release upload "dist-${VERSION}" "$deb" out/mc-latest-ubuntu22.04-amd64.deb
+        run: gh release upload "dist-${VERSION}" "$DEB" "$LATEST"
